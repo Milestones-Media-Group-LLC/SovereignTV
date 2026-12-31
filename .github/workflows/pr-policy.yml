@@ -4,6 +4,8 @@ on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
     branches: [integration, main]
+  merge_group:
+    branches: [integration]
 
 concurrency:
   group: pr-policy-${{ github.event.pull_request.number || github.ref }}
