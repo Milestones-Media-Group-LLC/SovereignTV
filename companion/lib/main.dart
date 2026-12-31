@@ -2,12 +2,14 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
-import 'package:projected_m3/projected_m3.dart';
 
+import 'src/audit_tab.dart';
 import 'src/guest_rules_tab.dart';
 import 'src/mtls_client.dart';
+import 'src/pair_tv_tab.dart';
 import 'src/paired_tv_store.dart';
 import 'src/pairing_qr.dart';
+import 'src/qr_scanner_sheet.dart';
 
 export 'src/guest_rules_tab.dart' show GuestPolicyMode;
 
@@ -16,10 +18,16 @@ void main() => runApp(const SovereignCompanionApp());
 typedef MtlsClientFactory = PinnedMtlsClient Function(PairedTv tv);
 
 class SovereignCompanionApp extends StatelessWidget {
-  const SovereignCompanionApp({super.key, this.store, this.clientFactory});
+  const SovereignCompanionApp({
+    super.key,
+    this.store,
+    this.clientFactory,
+    this.qrCameraBuilder,
+  });
 
   final PairedTvStore? store;
   final MtlsClientFactory? clientFactory;
+  final QrCameraViewBuilder? qrCameraBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -36,16 +44,22 @@ class SovereignCompanionApp extends StatelessWidget {
       home: _CompanionHome(
         store: store ?? PairedTvStore(),
         clientFactory: clientFactory ?? PinnedMtlsClient.fromPairedTv,
+        qrCameraBuilder: qrCameraBuilder,
       ),
     );
   }
 }
 
 class _CompanionHome extends StatefulWidget {
-  const _CompanionHome({required this.store, required this.clientFactory});
+  const _CompanionHome({
+    required this.store,
+    required this.clientFactory,
+    this.qrCameraBuilder,
+  });
 
   final PairedTvStore store;
   final MtlsClientFactory clientFactory;
+  final QrCameraViewBuilder? qrCameraBuilder;
 
   @override
   State<_CompanionHome> createState() => _CompanionHomeState();
@@ -58,10 +72,13 @@ class _CompanionHomeState extends State<_CompanionHome> {
   int _tabIndex = 0;
   bool _isPairing = false;
   bool _isSyncingPolicy = false;
+  bool _isLoadingAudit = false;
   String? _pairError;
   String? _pairStatus;
   String? _policySyncStatus;
-  String? _tvSessionState;
+  String? _auditStatus;
+  String? _auditError;
+  List<AuditEvent> _auditEvents = const [];
 
   final List<GuestAppEntry> _guestApps = [
     GuestAppEntry(
@@ -96,6 +113,16 @@ class _CompanionHomeState extends State<_CompanionHome> {
 
   String _localCompanionFingerprint() =>
       sha256.convert(utf8.encode(_companionDeviceId)).toString();
+
+  Future<void> _openQrScanner() async {
+    final scanned = await QrScannerSheet.show(
+      context,
+      cameraBuilder: widget.qrCameraBuilder,
+    );
+    if (scanned == null || !mounted) return;
+    _qrController.text = scanned;
+    await _handlePairInput();
+  }
 
   Future<void> _handlePairInput() async {
     QrPairingPayload parsed;
@@ -173,7 +200,6 @@ class _CompanionHomeState extends State<_CompanionHome> {
       final snapshot = await client.fetchState();
       if (!mounted) return;
       setState(() {
-        _tvSessionState = snapshot.sessionState;
         _pairStatus =
             'Connected to ${activeTv.deviceName} (state: ${snapshot.sessionState}).';
       });
@@ -229,12 +255,76 @@ class _CompanionHomeState extends State<_CompanionHome> {
     }
   }
 
+  Future<void> _refreshAuditLedger() async {
+    final activeTv = widget.store.activeTv;
+    if (activeTv == null) return;
+    setState(() {
+      _isLoadingAudit = true;
+      _auditError = null;
+      _auditStatus = 'Loading audit ledger over pinned mTLS…';
+    });
+    final client = widget.clientFactory(activeTv);
+    try {
+      final ledger = await client.fetchAuditLedger();
+      if (!mounted) return;
+      setState(() {
+        _auditEvents = ledger.events;
+        _auditStatus = 'Loaded ${ledger.events.length} event(s) from TV.';
+      });
+    } on MtlsClientException catch (e) {
+      if (!mounted) return;
+      setState(() => _auditError = e.message);
+    } finally {
+      client.close();
+      if (mounted) setState(() => _isLoadingAudit = false);
+    }
+  }
+
+  Future<void> _eraseAuditLedger() async {
+    final activeTv = widget.store.activeTv;
+    if (activeTv == null) return;
+    setState(() {
+      _isLoadingAudit = true;
+      _auditError = null;
+      _auditStatus = 'Erasing TV audit ledger…';
+    });
+    final client = widget.clientFactory(activeTv);
+    try {
+      final res = await client.eraseAuditLedger();
+      if (!mounted) return;
+      if (res.erased) {
+        final ts = res.tombstoneTimestamp ?? DateTime.now().toUtc();
+        setState(() {
+          _auditEvents = [
+            AuditEvent(
+              timestamp: ts,
+              type: AuditEventType.ledgerErased,
+              rawType: 'ledger_erased',
+              details: const <String, dynamic>{},
+            ),
+          ];
+          _auditStatus = 'Audit ledger erased (tombstone recorded).';
+        });
+      } else {
+        setState(() => _auditError = 'TV declined audit ledger erase.');
+      }
+    } on MtlsClientException catch (e) {
+      if (!mounted) return;
+      setState(() => _auditError = e.message);
+    } finally {
+      client.close();
+      if (mounted) setState(() => _isLoadingAudit = false);
+    }
+  }
+
   void _unpairActiveTv() {
     final activeTv = widget.store.activeTv;
     if (activeTv == null) return;
     setState(() {
       widget.store.remove(activeTv.deviceId);
-      _tvSessionState = null;
+      _auditEvents = const [];
+      _auditStatus = null;
+      _auditError = null;
       _pairStatus = 'Unpaired ${activeTv.deviceName}.';
       _policySyncStatus = null;
     });
@@ -243,7 +333,17 @@ class _CompanionHomeState extends State<_CompanionHome> {
   @override
   Widget build(BuildContext context) {
     final pages = [
-      _buildPairTab(),
+      PairTvTab(
+        activeTv: widget.store.activeTv,
+        isPairing: _isPairing,
+        pairStatus: _pairStatus,
+        pairError: _pairError,
+        qrController: _qrController,
+        onScanQr: _openQrScanner,
+        onPairSubmitted: _handlePairInput,
+        onCheckState: _fetchActiveTvState,
+        onUnpair: _unpairActiveTv,
+      ),
       GuestRulesTab(
         activeTv: widget.store.activeTv,
         guestApps: _guestApps,
@@ -255,7 +355,15 @@ class _CompanionHomeState extends State<_CompanionHome> {
           _syncGuestPolicies(singleApp: app);
         },
       ),
-      _buildAuditTab(),
+      AuditTab(
+        activeTv: widget.store.activeTv,
+        events: _auditEvents,
+        isLoading: _isLoadingAudit,
+        statusMessage: _auditStatus,
+        errorMessage: _auditError,
+        onRefresh: _refreshAuditLedger,
+        onEraseConfirmed: _eraseAuditLedger,
+      ),
     ];
     return Scaffold(
       appBar: AppBar(title: const Text('SovereignTV')),
@@ -277,95 +385,6 @@ class _CompanionHomeState extends State<_CompanionHome> {
             label: 'Audit',
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildPairTab() {
-    final activeTv = widget.store.activeTv;
-    return ListView(
-      padding: const EdgeInsets.all(20),
-      children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  activeTv == null ? 'Not Paired' : 'Paired (mTLS Pinned)',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  activeTv == null
-                      ? 'Scan the QR code shown on SovereignTV to pin its TLS certificate and request Allow on the TV.'
-                      : '${activeTv.deviceName} (${activeTv.host}:${activeTv.tlsPort})\n'
-                          'SHA-256 Pin: ${activeTv.tvCertFingerprintSha256.substring(0, 16)}…',
-                ),
-                if (_pairStatus != null) ...[
-                  const SizedBox(height: 8),
-                  Text(_pairStatus!,
-                      style: Theme.of(context).textTheme.bodySmall),
-                ],
-                if (activeTv != null) ...[
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      M3Button.tonal(
-                        onPressed: _isPairing ? null : _fetchActiveTvState,
-                        icon: const Icon(Icons.sync),
-                        semanticLabel: 'Fetch TV state',
-                        child: const Text('Check State'),
-                      ),
-                      const SizedBox(width: 8),
-                      M3Button.outlined(
-                        onPressed: _isPairing ? null : _unpairActiveTv,
-                        icon: const Icon(Icons.link_off),
-                        semanticLabel: 'Unpair TV',
-                        child: const Text('Unpair'),
-                      ),
-                    ],
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 16),
-        TextField(
-          controller: _qrController,
-          decoration: InputDecoration(
-            labelText: 'Paste scanned sovereigntv://pair URI',
-            border: const OutlineInputBorder(),
-            errorText: _pairError,
-          ),
-          minLines: 1,
-          maxLines: 3,
-        ),
-        const SizedBox(height: 12),
-        M3Button.filled(
-          onPressed: _isPairing ? null : _handlePairInput,
-          icon: const Icon(Icons.verified_user_outlined),
-          semanticLabel: 'Pair TV over pinned mTLS',
-          child: Text(_isPairing ? 'Pairing…' : 'Pair TV (Pinned mTLS)'),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildAuditTab() {
-    final activeTv = widget.store.activeTv;
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Text(
-          activeTv == null
-              ? 'Local-only append-only audit ledger.\nPair with your TV to inspect, export, or erase events.'
-              : 'Paired TV: ${activeTv.deviceName}\n'
-                  'Session state: ${_tvSessionState ?? 'Tap "Check State" to refresh'}',
-          textAlign: TextAlign.center,
-        ),
       ),
     );
   }

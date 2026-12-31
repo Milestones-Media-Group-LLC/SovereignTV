@@ -111,6 +111,44 @@ void main() {
             ..statusCode = HttpStatus.ok
             ..headers.contentType = ContentType.json
             ..write(jsonEncode({'updated': true}));
+        } else if (request.uri.path == '/v1/audit') {
+          request.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode({
+                'events': [
+                  {
+                    'timestamp_epoch_ms': 1767182400000,
+                    'type': 'profile_switch_blocked',
+                    'details': {
+                      'package_name': 'com.netflix.ninja',
+                      'locked_profile_id': 'guest',
+                      'attempted_profile_id': 'adult',
+                    },
+                  },
+                  {
+                    'timestamp_epoch_ms': 1767182405000,
+                    'type': 'network_egress_blocked',
+                    'details': {
+                      'package_name': 'com.vendor.telemetry',
+                      'host': 'metrics.vendor.invalid',
+                      'reason': 'dns_blocklist',
+                    },
+                  },
+                ],
+              }),
+            );
+        } else if (request.uri.path == '/v1/audit/erase') {
+          request.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode({
+                'erased': true,
+                'tombstone_timestamp_epoch_ms': 1767182500000,
+              }),
+            );
         } else {
           request.response.statusCode = HttpStatus.notFound;
         }
@@ -158,9 +196,30 @@ void main() {
         expect(policyResult.updated, isTrue);
         expect(receivedPolicyBody?['package_name'], 'com.netflix.ninja');
         expect(receivedPolicyBody?['mode'], 'locked_profile');
+
+        final audit = await client.fetchAuditLedger(limit: 50);
+        expect(audit.events.length, 2);
+        expect(audit.events[0].type, AuditEventType.profileSwitchBlocked);
+        expect(audit.events[0].details['package_name'], 'com.netflix.ninja');
+        expect(audit.events[1].type, AuditEventType.networkEgressBlocked);
+        expect(audit.events[1].details['host'], 'metrics.vendor.invalid');
+
+        final eraseResult = await client.eraseAuditLedger();
+        expect(eraseResult.erased, isTrue);
+        expect(
+          eraseResult.tombstoneTimestamp?.millisecondsSinceEpoch,
+          1767182500000,
+        );
+
         expect(
           receivedPaths,
-          ['POST /v1/pair', 'GET /v1/state', 'POST /v1/policy'],
+          [
+            'POST /v1/pair',
+            'GET /v1/state',
+            'POST /v1/policy',
+            'GET /v1/audit',
+            'POST /v1/audit/erase',
+          ],
         );
       } finally {
         client.close(force: true);
