@@ -1,0 +1,67 @@
+name: "CI"
+
+on:
+  pull_request:
+    branches: [integration, main]
+  merge_group:
+    branches: [integration]
+  push:
+    branches: [integration, main]
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  scripts-check:
+    name: "Shell Scripts Syntax"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash -n scripts/*.sh
+
+  dart-core:
+    name: "Dart Core Policy"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+      - working-directory: core
+        run: |
+          dart pub get
+          dart analyze
+          dart test
+
+  flutter-companion:
+    name: "Flutter Companion"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - working-directory: companion
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test
+
+  all-gates:
+    name: "All Quality Gates Passed"
+    runs-on: ubuntu-latest
+    needs: [scripts-check, dart-core, flutter-companion]
+    if: always()
+    steps:
+      - name: Verify all required jobs succeeded
+        run: |
+          echo "scripts-check: ${{ needs.scripts-check.result }}"
+          echo "dart-core: ${{ needs.dart-core.result }}"
+          echo "flutter-companion: ${{ needs.flutter-companion.result }}"
+          test "${{ needs.scripts-check.result }}" = "success"
+          test "${{ needs.dart-core.result }}" = "success"
+          test "${{ needs.flutter-companion.result }}" = "success"
