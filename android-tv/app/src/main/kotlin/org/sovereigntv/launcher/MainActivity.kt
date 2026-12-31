@@ -1,6 +1,8 @@
 package org.sovereigntv.launcher
 
+import android.content.ActivityNotFoundException
 import android.os.Bundle
+import android.util.Log
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -14,12 +16,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -34,6 +40,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.common.BitMatrix
 import com.google.zxing.qrcode.QRCodeWriter
+import org.sovereigntv.policy.LaunchDecision
 import org.sovereigntv.policy.PairingState
 import org.sovereigntv.policy.SessionState
 import org.sovereigntv.policy.TvEvent
@@ -51,10 +58,8 @@ object OnboardingQrTargets {
 }
 
 /**
- * State-driven Jetpack Compose for TV Home Launcher with Two-QR Companion Onboarding.
- *
- * Uses [dispatchKeyEvent] for hidden admin D-pad shortcuts (pattern from kite-aos),
- * ensuring combos fire even when child views own focus.
+ * State-driven Jetpack Compose for TV Home Launcher with live Leanback App Grid
+ * and Two-QR Companion Onboarding.
  */
 class MainActivity : ComponentActivity() {
     private val app by lazy { application as SovereignTvApp }
@@ -67,6 +72,11 @@ class MainActivity : ComponentActivity() {
                 val sessionState by engine.state.collectAsState()
                 val pairingState by app.pairingManager.state.collectAsState()
                 val approvedPhones by app.pairingManager.approvedPhones.collectAsState()
+                val installedApps = remember { app.appCatalog.loadInstalledApps() }
+                val visibleApps = remember(installedApps, sessionState) {
+                    AppCatalog.filterForSession(installedApps, sessionState, engine.config)
+                }
+                var launchNotice by remember { mutableStateOf<String?>(null) }
 
                 LaunchedEffect(Unit) {
                     if (app.pairingManager.state.value is PairingState.Idle) {
@@ -78,12 +88,17 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color(0xFF0C0E12))
-                        .padding(horizontal = 40.dp, vertical = 28.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                        .padding(horizontal = 36.dp, vertical = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     LauncherHeader(sessionState = sessionState, pairedCount = approvedPhones.size)
-                    ProfileControlRow(engine = engine)
+                    ProfileControlRow(engine = engine, onClearNotice = { launchNotice = null })
+                    LeanbackAppGridRow(
+                        apps = visibleApps,
+                        launchNotice = launchNotice,
+                        onAppSelected = { item -> launchNotice = handleAppTap(item) },
+                    )
                     TwoQrOnboardingCard(
                         pairingState = pairingState,
                         onRefreshQr = { app.startPairingOffer() },
@@ -95,9 +110,40 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun handleAppTap(item: LauncherAppItem): String? {
+        val now = Instant.now()
+        engine.dispatch(TvEvent.AppLaunchRequested(now, item.packageName))
+        return when (val decision = engine.evaluateAppLaunch(item.packageName)) {
+            is LaunchDecision.AllowDirect,
+            is LaunchDecision.AllowLockedProfile,
+            -> {
+                val intent = app.appCatalog.launchIntentFor(item.packageName)
+                if (intent == null) {
+                    "No launchable activity for ${item.displayName}"
+                } else {
+                    try {
+                        startActivity(intent)
+                        null
+                    } catch (e: ActivityNotFoundException) {
+                        Log.w(TAG, "Unable to launch ${item.packageName}", e)
+                        "Unable to open ${item.displayName}"
+                    }
+                }
+            }
+            is LaunchDecision.RequireCastOnly ->
+                "${item.displayName} is Cast Only in Guest Mode — cast from your phone."
+            is LaunchDecision.Deny ->
+                "${item.displayName} blocked (${decision.reason})."
+        }
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         // Hook for hidden D-pad admin sequence (e.g. U-U-D-D-L-R-L-R from kite-aos).
         return super.dispatchKeyEvent(event)
+    }
+
+    companion object {
+        private const val TAG = "MainActivity"
     }
 }
 
@@ -105,13 +151,9 @@ class MainActivity : ComponentActivity() {
 private fun LauncherHeader(sessionState: SessionState, pairedCount: Int) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(
-            text = "SovereignTV",
-            style = MaterialTheme.typography.displaySmall,
-            color = Color.White,
-        )
+        Text(text = "SovereignTV", style = MaterialTheme.typography.displaySmall, color = Color.White)
         Text(
             text = when (val s = sessionState) {
                 SessionState.Locked -> "Who's watching? · $pairedCount paired phone(s)"
@@ -127,21 +169,64 @@ private fun LauncherHeader(sessionState: SessionState, pairedCount: Int) {
 }
 
 @Composable
-private fun ProfileControlRow(engine: org.sovereigntv.policy.TvPolicyEngine) {
-    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        Button(onClick = { engine.dispatch(TvEvent.HouseholdSessionStarted(Instant.now(), "parent")) }) {
-            Text("Parent")
-        }
-        Button(onClick = { engine.dispatch(TvEvent.HouseholdSessionStarted(Instant.now(), "kid")) }) {
-            Text("Kids")
-        }
+private fun ProfileControlRow(
+    engine: org.sovereigntv.policy.TvPolicyEngine,
+    onClearNotice: () -> Unit,
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         Button(onClick = {
+            onClearNotice()
+            engine.dispatch(TvEvent.HouseholdSessionStarted(Instant.now(), "parent"))
+        }) { Text("Parent") }
+        Button(onClick = {
+            onClearNotice()
+            engine.dispatch(TvEvent.HouseholdSessionStarted(Instant.now(), "kid"))
+        }) { Text("Kids") }
+        Button(onClick = {
+            onClearNotice()
             engine.dispatch(TvEvent.GuestSessionStarted(Instant.now(), "guest-${System.currentTimeMillis()}"))
-        }) {
-            Text("Guest Mode")
+        }) { Text("Guest Mode") }
+        Button(onClick = {
+            onClearNotice()
+            engine.dispatch(TvEvent.SessionLocked(Instant.now()))
+        }) { Text("Lock") }
+    }
+}
+
+@Composable
+private fun LeanbackAppGridRow(
+    apps: List<LauncherAppItem>,
+    launchNotice: String?,
+    onAppSelected: (LauncherAppItem) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF141820), RoundedCornerShape(14.dp))
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = if (apps.isEmpty()) "Apps (Select a profile or Guest Mode)" else "Apps (${apps.size})",
+            style = MaterialTheme.typography.titleMedium,
+            color = Color.White,
+        )
+        if (apps.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(apps, key = { it.packageName }) { item ->
+                    Button(onClick = { onAppSelected(item) }) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(text = item.displayName)
+                            item.badgeLabel?.let { badge ->
+                                Text(text = badge, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
         }
-        Button(onClick = { engine.dispatch(TvEvent.SessionLocked(Instant.now())) }) {
-            Text("Lock")
+        launchNotice?.let { notice ->
+            Text(text = notice, style = MaterialTheme.typography.bodySmall, color = Color(0xFFFDE293))
         }
     }
 }
@@ -157,53 +242,37 @@ private fun TwoQrOnboardingCard(
         modifier = Modifier
             .fillMaxWidth()
             .background(Color(0xFF161A22), RoundedCornerShape(16.dp))
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
             text = "Companion App Pairing (LAN Pinned mTLS)",
-            style = MaterialTheme.typography.titleLarge,
+            style = MaterialTheme.typography.titleMedium,
             color = Color.White,
         )
-
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(32.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.Top,
         ) {
-            // Step 1: GitHub Releases APK Download QR
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = "Step 1 · Get Companion App",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color(0xFF8AB4F8),
-                )
-                QrCodeGraphic(content = OnboardingQrTargets.COMPANION_DOWNLOAD_URL, size = 156.dp)
-                Text(
-                    text = "Scan with phone camera for APK",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFB8C0CC),
-                )
+                Text("Step 1 · Get Companion App", style = MaterialTheme.typography.titleSmall, color = Color(0xFF8AB4F8))
+                QrCodeGraphic(content = OnboardingQrTargets.COMPANION_DOWNLOAD_URL, size = 132.dp)
+                Text("Scan with phone camera for APK", style = MaterialTheme.typography.bodySmall, color = Color(0xFFB8C0CC))
             }
 
-            // Step 2: Live Single-Use Pairing QR + Physical Presence Allow/Deny Prompt
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = "Step 2 · Pair This TV",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color(0xFF81C995),
-                )
-
+                Text("Step 2 · Pair This TV", style = MaterialTheme.typography.titleSmall, color = Color(0xFF81C995))
                 when (pairingState) {
                     is PairingState.AwaitingScan -> {
-                        QrCodeGraphic(content = pairingState.offer.toUri(), size = 156.dp)
+                        QrCodeGraphic(content = pairingState.offer.toUri(), size = 132.dp)
                         Text(
                             text = "Expires in 2m · ${pairingState.offer.host}:${pairingState.offer.tlsPort}",
                             style = MaterialTheme.typography.bodySmall,
@@ -211,11 +280,10 @@ private fun TwoQrOnboardingCard(
                         )
                         Button(onClick = onRefreshQr) { Text("New Pairing QR") }
                     }
-
                     is PairingState.AwaitingApproval -> {
                         Text(
                             text = "Allow \"${pairingState.request.phoneDisplayName}\" to pair?",
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleSmall,
                             color = Color(0xFFFDE293),
                         )
                         Text(
@@ -223,42 +291,24 @@ private fun TwoQrOnboardingCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFFB8C0CC),
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Button(onClick = onAllow) { Text("Allow") }
                             Button(onClick = onDeny) { Text("Deny") }
                         }
                     }
-
                     is PairingState.Approved -> {
-                        Text(
-                            text = "Paired with ${pairingState.phone.displayName}",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color(0xFF81C995),
-                        )
+                        Text("Paired with ${pairingState.phone.displayName}", color = Color(0xFF81C995))
                         Button(onClick = onRefreshQr) { Text("Pair Another Phone") }
                     }
-
                     is PairingState.Denied -> {
-                        Text(
-                            text = "Pairing denied (${pairingState.reason})",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFFF28B82),
-                        )
+                        Text("Pairing denied (${pairingState.reason})", color = Color(0xFFF28B82))
                         Button(onClick = onRefreshQr) { Text("Generate New QR") }
                     }
-
                     is PairingState.Expired -> {
-                        Text(
-                            text = "Pairing QR expired",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFFFDE293),
-                        )
+                        Text("Pairing QR expired", color = Color(0xFFFDE293))
                         Button(onClick = onRefreshQr) { Text("Refresh QR") }
                     }
-
-                    PairingState.Idle -> {
-                        Button(onClick = onRefreshQr) { Text("Show Pairing QR") }
-                    }
+                    PairingState.Idle -> Button(onClick = onRefreshQr) { Text("Show Pairing QR") }
                 }
             }
         }
@@ -278,7 +328,7 @@ private fun QrCodeGraphic(content: String, size: Dp) {
         modifier = Modifier
             .size(size)
             .background(Color.White, RoundedCornerShape(8.dp))
-            .padding(8.dp),
+            .padding(6.dp),
         contentAlignment = Alignment.Center,
     ) {
         if (matrix != null) {
