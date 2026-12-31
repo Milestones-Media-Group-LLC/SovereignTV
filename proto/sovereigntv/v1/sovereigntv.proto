@@ -1,0 +1,173 @@
+syntax = "proto3";
+
+package sovereigntv.v1;
+
+option java_package = "org.sovereigntv.proto.v1";
+option java_multiple_files = true;
+
+// -----------------------------------------------------------------------------
+// Shared Enums
+// -----------------------------------------------------------------------------
+
+enum ProfileTier {
+  PROFILE_TIER_UNSPECIFIED = 0;
+  PROFILE_TIER_ADULT = 1;
+  PROFILE_TIER_TEEN = 2;
+  PROFILE_TIER_CHILD = 3;
+}
+
+enum CastProtocol {
+  CAST_PROTOCOL_UNSPECIFIED = 0;
+  CAST_PROTOCOL_GOOGLE_CAST = 1;
+  CAST_PROTOCOL_DIAL = 2;
+  CAST_PROTOCOL_AIR_PLAY = 3;
+  CAST_PROTOCOL_F_CAST = 4;
+}
+
+// -----------------------------------------------------------------------------
+// Guest Mode Per-App Policy (Single Source of Truth across TV & Companion)
+// -----------------------------------------------------------------------------
+
+message LockedProfilePolicy {
+  string profile_id = 1;
+  string profile_label = 2;
+  bool require_pin_to_switch = 3;
+}
+
+message CastOnlyPolicy {
+  repeated CastProtocol protocols = 1;
+  bool require_pairing_pin = 2;
+}
+
+message StatelessLocalPolicy {}
+
+message BlockedPolicy {}
+
+message GuestAppPolicy {
+  string package_name = 1;
+  string display_name = 2;
+
+  oneof mode {
+    LockedProfilePolicy locked_profile = 10;
+    CastOnlyPolicy cast_only = 11;
+    StatelessLocalPolicy stateless_local = 12;
+    BlockedPolicy blocked = 13;
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Profiles & State-Driven Session State
+// -----------------------------------------------------------------------------
+
+message HouseholdProfile {
+  string id = 1;
+  string display_name = 2;
+  ProfileTier tier = 3;
+  optional int32 daily_minutes_limit = 4;
+  repeated string allowed_packages = 5;
+}
+
+message LockedState {}
+
+message HouseholdActiveState {
+  HouseholdProfile profile = 1;
+  int32 minutes_used_today = 2;
+}
+
+message GuestActiveState {
+  string session_id = 1;
+  int64 started_at_epoch_ms = 2;
+  optional int64 expires_at_epoch_ms = 3;
+}
+
+message CurfewEnforcedState {
+  string reason = 1;
+  int64 triggered_at_epoch_ms = 2;
+}
+
+message MaintenanceState {
+  int64 entered_at_epoch_ms = 1;
+}
+
+message SessionState {
+  oneof state {
+    LockedState locked = 1;
+    HouseholdActiveState household_active = 2;
+    GuestActiveState guest_active = 3;
+    CurfewEnforcedState curfew_enforced = 4;
+    MaintenanceState maintenance = 5;
+  }
+}
+
+message PolicyConfig {
+  repeated GuestAppPolicy guest_app_policies = 1;
+  repeated HouseholdProfile household_profiles = 2;
+  bool telemetry_allowed = 3;
+}
+
+// -----------------------------------------------------------------------------
+// Event-Driven Local Audit Ledger
+// -----------------------------------------------------------------------------
+
+message TvEvent {
+  int64 timestamp_epoch_ms = 1;
+
+  oneof event {
+    SessionLockedEvent session_locked = 10;
+    HouseholdSessionStartedEvent household_session_started = 11;
+    GuestSessionStartedEvent guest_session_started = 12;
+    GuestSessionEndedEvent guest_session_ended = 13;
+    AppLaunchAllowedEvent app_launch_allowed = 14;
+    CastOnlyPromptedEvent cast_only_prompted = 15;
+    AppLaunchDeniedEvent app_launch_denied = 16;
+    ProfileSwitchBlockedEvent profile_switch_blocked = 17;
+    NetworkEgressBlockedEvent network_egress_blocked = 18;
+    CurfewTriggeredEvent curfew_triggered = 19;
+    LedgerErasedEvent ledger_erased = 20;
+  }
+}
+
+message SessionLockedEvent { string reason = 1; }
+message HouseholdSessionStartedEvent { string profile_id = 1; }
+message GuestSessionStartedEvent { string session_id = 1; optional int64 expires_at_epoch_ms = 2; }
+message GuestSessionEndedEvent { string session_id = 1; string reason = 2; }
+message AppLaunchAllowedEvent { string package_name = 1; optional string locked_profile_id = 2; }
+message CastOnlyPromptedEvent { string package_name = 1; repeated CastProtocol protocols = 2; bool require_pairing_pin = 3; }
+message AppLaunchDeniedEvent { string package_name = 1; string reason = 2; }
+message ProfileSwitchBlockedEvent { string package_name = 1; string locked_profile_id = 2; string attempted_profile_id = 3; }
+message NetworkEgressBlockedEvent { string package_name = 1; string host = 2; string reason = 3; }
+message CurfewTriggeredEvent { string reason = 1; }
+message LedgerErasedEvent {}
+
+message AuditLedgerSnapshot {
+  repeated TvEvent events = 1;
+}
+
+// -----------------------------------------------------------------------------
+// QR Code Pairing (TV -> Companion over pinned mutual TLS)
+// -----------------------------------------------------------------------------
+
+message QrPairingPayload {
+  uint32 protocol_version = 1;
+  string device_id = 2;
+  string device_name = 3;
+  string host = 4;
+  uint32 tls_port = 5;
+  // SHA-256 hex fingerprint of the TV's Keystore EC TLS certificate (pinned, no TOFU).
+  string tv_cert_fingerprint_sha256 = 6;
+  // Single-use short-lived pairing token embedded in the QR code.
+  string pairing_token = 7;
+  int64 expires_at_epoch_ms = 8;
+}
+
+message PairRequest {
+  string pairing_token = 1;
+  string phone_device_id = 2;
+  string phone_display_name = 3;
+  string phone_cert_fingerprint_sha256 = 4;
+}
+
+message PairResponse {
+  bool approved = 1;
+  string reason = 2;
+}

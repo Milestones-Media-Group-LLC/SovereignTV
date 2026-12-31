@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Sovereign TV — Local Manifest Overlay for LineageOS for TV
+
+  Usage:
+    1. Initialize your chosen upstream alternate Android TV manifest, e.g.:
+         repo init -u https://github.com/LineageOS/android.git -b lineage-24.0 --git-lfs
+       (Or swap in a LineageOS-TV-x86 / Bliss OS manifest for x86_64 builds.)
+    2. Copy this file to:
+         .repo/local_manifests/sovereign_tv.xml
+    3. Replace the remote URLs / revisions below with your forked repositories.
+    4. Run `repo sync` and build with your target lunch combo.
+-->
+<manifest>
+  <remote name="sovereign" fetch="https://github.com/Milestones-Media-Group-LLC" />
+
+  <!-- Core privileged session, guest-mode, and sovereignty policy service -->
+  <project
+      name="sovereign-tv-policy-service"
+      path="packages/services/TvPolicyService"
+      remote="sovereign"
+      revision="main" />
+
+  <!-- State-driven Leanback / D-pad home launcher -->
+  <project
+      name="sovereign-tv-launcher"
+      path="packages/apps/SovereignLauncher"
+      remote="sovereign"
+      revision="main" />
+
+  <!-- Product overlay: disables telemetry/ad-ID, registers default HOME & DNS guard -->
+  <project
+      name="sovereign-tv-device-overlay"
+      path="device/sovereign/common"
+      remote="sovereign"
+      revision="main" />
+
+  <!-- Optional x86_64 TV target for rapid VM/HTPC testing (uncomment as needed)
+  <project
+      name="LineageOS-TV-x86/android_device_generic_x86_64_tv"
+      path="device/generic/x86_64_tv"
+      remote="github"
+      revision="main" />
+  -->
+</manifest>

@@ -1,0 +1,10 @@
+name: sovereign_tv_core
+description: State-driven and event-driven core policy engine for Sovereign TV.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.5.0
+
+dev_dependencies:
+  test: ^1.25.0
