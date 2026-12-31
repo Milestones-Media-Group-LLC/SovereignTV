@@ -19,7 +19,8 @@ import org.sovereigntv.policy.PinLockoutPolicy
  * Draws instant system-level enforcement overlays via `TYPE_ACCESSIBILITY_OVERLAY`.
  *
  * Includes `CastOnly`, `Blocked`, `LockedProfile` banner, and a 10-foot D-Pad Admin PIN pad
- * with exponential lockout (`1m -> 2m -> 4m -> 5m`) via [PinLockoutPolicy].
+ * verifying against [org.sovereigntv.policy.AdminPinStore] with exponential lockout
+ * (`1m -> 2m -> 4m -> 5m`) via [PinLockoutPolicy].
  */
 class OverlayController(
     private val context: Context,
@@ -69,7 +70,7 @@ class OverlayController(
         show(root, focusable = true)
     }
 
-    /** Full-screen card for denied/blocked apps (or locked/curfew state). */
+    /** Full-screen card for denied/blocked apps (or locked/curfew/unset-PIN state). */
     fun showBlockedOverlay(
         packageName: String,
         reason: String,
@@ -125,13 +126,13 @@ class OverlayController(
     }
 
     /**
-     * 10-foot D-Pad navigable Admin PIN pad overlay triggered when a guest attempts to switch
-     * profiles inside a `LockedProfile` app. Enforces [PinLockoutPolicy] (1m -> 2m -> 4m -> 5m).
+     * 10-foot D-Pad navigable Admin PIN pad overlay supporting 4..8 digit salted PBKDF2 PINs.
+     * Enforces [PinLockoutPolicy] (1m -> 2m -> 4m -> 5m) via [verifyAdminPinAttempt].
      */
     fun showAdminPinPadOverlay(
         title: String,
         subtitle: String,
-        expectedPin: String,
+        pinVerifier: (String) -> Boolean,
         onUnlocked: () -> Unit,
         onCancel: () -> Unit,
     ) {
@@ -139,74 +140,52 @@ class OverlayController(
         val accent = Color.parseColor("#F59E0B")
 
         val container = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#EE0B0E14"))
-            setPadding(72, 40, 72, 40)
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#EE0B0E14")); setPadding(72, 36, 72, 36)
         }
         val card = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(48, 36, 48, 36)
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(48, 32, 48, 32)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#FF141923"))
-                cornerRadius = 28f
-                setStroke(3, accent)
+                setColor(Color.parseColor("#FF141923")); cornerRadius = 28f; setStroke(3, accent)
             }
         }
         val titleView = TextView(context).apply {
-            text = title
-            setTextColor(Color.WHITE)
-            textSize = 24f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
+            text = title; setTextColor(Color.WHITE); textSize = 24f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
         }
         val subtitleView = TextView(context).apply {
-            text = subtitle
-            setTextColor(Color.parseColor("#FFB8C0CC"))
-            textSize = 15f
-            gravity = Gravity.CENTER
-            setPadding(0, 8, 0, 16)
+            text = subtitle; setTextColor(Color.parseColor("#FFB8C0CC")); textSize = 15f; gravity = Gravity.CENTER; setPadding(0, 8, 0, 14)
         }
         val pinDisplay = TextView(context).apply {
-            text = formatPinMask(0, expectedPin.length)
-            setTextColor(Color.WHITE)
-            textSize = 26f
-            typeface = Typeface.MONOSPACE
-            gravity = Gravity.CENTER
-            setPadding(0, 8, 0, 8)
+            text = formatPinMask(0); setTextColor(Color.WHITE); textSize = 24f; typeface = Typeface.MONOSPACE; gravity = Gravity.CENTER; setPadding(0, 6, 0, 6)
         }
         val statusView = TextView(context).apply {
-            text = "Enter ${expectedPin.length}-digit Admin PIN with D-Pad"
-            setTextColor(Color.parseColor("#FFFDE293"))
-            textSize = 14f
-            gravity = Gravity.CENTER
-            setPadding(0, 4, 0, 16)
+            text = "Enter 4–8 digit Admin PIN and press OK"; setTextColor(Color.parseColor("#FFFDE293")); textSize = 14f; gravity = Gravity.CENTER; setPadding(0, 4, 0, 14)
         }
 
-        fun onDigit(digit: Char) {
-            if (entered.length >= expectedPin.length) return
-            entered.append(digit)
-            pinDisplay.text = formatPinMask(entered.length, expectedPin.length)
-            if (entered.length == expectedPin.length) {
-                val attempt = entered.toString()
-                entered.clear()
-                pinDisplay.text = formatPinMask(0, expectedPin.length)
-                when (val result = verifyAdminPinAttempt(expectedPin, attempt, System.currentTimeMillis())) {
-                    PinResult.Unlocked -> {
-                        dismiss()
-                        onUnlocked()
-                    }
-                    is PinResult.WrongPin -> {
-                        statusView.text = "Incorrect PIN (attempt ${result.attempts}/3)"
-                        statusView.setTextColor(Color.parseColor("#FFF28B82"))
-                    }
-                    is PinResult.LockedOut -> {
-                        val mins = result.remainingSeconds / 60
-                        val secs = result.remainingSeconds % 60
-                        statusView.text = "PIN locked out for ${mins}m ${secs}s"
-                        statusView.setTextColor(Color.parseColor("#FFF28B82"))
-                    }
+        fun submitAttempt() {
+            val attempt = entered.toString()
+            if (attempt.length < 4) {
+                statusView.text = "PIN must be at least 4 digits"
+                statusView.setTextColor(Color.parseColor("#FFF28B82"))
+                return
+            }
+            entered.clear()
+            pinDisplay.text = formatPinMask(0)
+            when (val result = verifyAdminPinAttempt(attempt, System.currentTimeMillis(), pinVerifier)) {
+                PinResult.Unlocked -> {
+                    dismiss()
+                    onUnlocked()
+                }
+                is PinResult.WrongPin -> {
+                    statusView.text = "Incorrect PIN (attempt ${result.attempts}/3)"
+                    statusView.setTextColor(Color.parseColor("#FFF28B82"))
+                }
+                is PinResult.LockedOut -> {
+                    val mins = result.remainingSeconds / 60
+                    val secs = result.remainingSeconds % 60
+                    statusView.text = "PIN locked out for ${mins}m ${secs}s"
+                    statusView.setTextColor(Color.parseColor("#FFF28B82"))
                 }
             }
         }
@@ -221,26 +200,26 @@ class OverlayController(
             listOf("1", "2", "3"),
             listOf("4", "5", "6"),
             listOf("7", "8", "9"),
-            listOf("Clear", "0", "Cancel"),
+            listOf("Clear", "0", "OK"),
         )
         for (rowLabels in rows) {
             val rowLayout = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
-                setPadding(0, 6, 0, 6)
+                setPadding(0, 5, 0, 5)
             }
             for (label in rowLabels) {
                 val btn = createPadButton(label) {
                     when (label) {
                         "Clear" -> {
                             entered.clear()
-                            pinDisplay.text = formatPinMask(0, expectedPin.length)
+                            pinDisplay.text = formatPinMask(0)
                         }
-                        "Cancel" -> {
-                            dismiss()
-                            onCancel()
+                        "OK" -> submitAttempt()
+                        else -> if (entered.length < MAX_PIN_LENGTH) {
+                            entered.append(label.first())
+                            pinDisplay.text = formatPinMask(entered.length)
                         }
-                        else -> onDigit(label.first())
                     }
                 }
                 if (firstKeyButton == null) firstKeyButton = btn
@@ -248,6 +227,12 @@ class OverlayController(
             }
             card.addView(rowLayout)
         }
+
+        val cancelBtn = createPadButton("Cancel") {
+            dismiss()
+            onCancel()
+        }
+        card.addView(cancelBtn)
 
         container.addView(card)
         show(container, focusable = true)
@@ -258,12 +243,16 @@ class OverlayController(
      * D-Pad PIN gate with exponential lockout (`1m -> 2m -> 4m -> 5m`) learned from `family-home-tv`.
      * Note: tightening rules (Lock, End Guest Mode) never calls this gate.
      */
-    fun verifyAdminPinAttempt(expectedPin: String, enteredPin: String, nowEpochMs: Long): PinResult {
+    fun verifyAdminPinAttempt(
+        enteredPin: String,
+        nowEpochMs: Long,
+        pinVerifier: (String) -> Boolean,
+    ): PinResult {
         if (nowEpochMs < lockoutUntilEpochMs) {
             val remainingSeconds = ((lockoutUntilEpochMs - nowEpochMs) + 999L) / 1000L
             return PinResult.LockedOut(remainingSeconds)
         }
-        if (enteredPin == expectedPin) {
+        if (pinVerifier(enteredPin)) {
             consecutivePinFailures = 0
             lockoutUntilEpochMs = 0L
             return PinResult.Unlocked
@@ -289,14 +278,14 @@ class OverlayController(
                 cornerRadius = 16f
                 setStroke(2, Color.parseColor("#FF3B475E"))
             }
-            layoutParams = LinearLayout.LayoutParams(128, 64).apply {
-                setMargins(8, 0, 8, 0)
+            layoutParams = LinearLayout.LayoutParams(128, 60).apply {
+                setMargins(8, 4, 8, 4)
             }
             setOnClickListener { onClick() }
         }
 
-    private fun formatPinMask(filled: Int, total: Int): String =
-        (0 until total).joinToString("  ") { index -> if (index < filled) "●" else "○" }
+    private fun formatPinMask(filled: Int): String =
+        if (filled == 0) "○  ○  ○  ○" else "● ".repeat(filled).trim()
 
     private fun createFullScreenCard(
         title: String,
@@ -381,6 +370,7 @@ class OverlayController(
 
     companion object {
         private const val TAG = "OverlayController"
+        private const val MAX_PIN_LENGTH = 8
     }
 }
 

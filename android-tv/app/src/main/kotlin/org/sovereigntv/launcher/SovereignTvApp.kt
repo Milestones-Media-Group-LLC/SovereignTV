@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import org.sovereigntv.policy.AdminPinStore
 import org.sovereigntv.policy.AuditLedgerStore
 import org.sovereigntv.policy.CastProtocol
 import org.sovereigntv.policy.GuestAppPolicy
@@ -22,15 +23,20 @@ import java.io.File
 import java.util.UUID
 
 /**
- * Application root holding the single [TvPolicyEngine], [AuditLedgerStore],
- * [PairingSessionManager], and LAN [PairingServer] shared by [MainActivity],
- * [GuardAccessibilityService], and [SovereignEgressVpnService].
+ * Application root holding the single [TvPolicyEngine], [AuditLedgerStore], [AdminPinStore],
+ * [AppCatalog], [PairingSessionManager], and LAN [PairingServer].
  */
 class SovereignTvApp : Application() {
     lateinit var engine: TvPolicyEngine
         private set
 
     lateinit var auditStore: AuditLedgerStore
+        private set
+
+    lateinit var adminPinStore: AdminPinStore
+        private set
+
+    lateinit var appCatalog: AppCatalog
         private set
 
     lateinit var tlsIdentity: TlsIdentity
@@ -41,9 +47,6 @@ class SovereignTvApp : Application() {
 
     lateinit var pairingServer: PairingServer
         private set
-
-    @Volatile
-    var adminPin: String? = null
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val approvalLock = Any()
@@ -87,6 +90,8 @@ class SovereignTvApp : Application() {
 
         auditStore = AuditLedgerStore(File(filesDir, "audit_ledger.jsonl"))
         auditStore.attachTo(engine, appScope)
+        adminPinStore = AdminPinStore(File(filesDir, "admin_pin.pbkdf2"))
+        appCatalog = AppCatalog(this)
 
         tlsIdentity = TlsIdentity()
         val tvFingerprint = tlsIdentity.certificateFingerprintSha256()
@@ -102,6 +107,8 @@ class SovereignTvApp : Application() {
             pairingManager = pairingManager,
             engine = engine,
             auditStore = auditStore,
+            adminPinStore = adminPinStore,
+            installedAppsProvider = { appCatalog.loadInstalledApps() },
             onApprovalRequired = { _ ->
                 val deferred = CompletableDeferred<PairResponse>()
                 synchronized(approvalLock) {

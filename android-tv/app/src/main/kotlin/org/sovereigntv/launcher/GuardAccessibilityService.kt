@@ -52,8 +52,7 @@ class GuardAccessibilityService : AccessibilityService() {
         if (cues.isNotEmpty()) {
             when (val switchDecision = profileSwitchGuard.evaluateWindowCues(packageName, cues)) {
                 is ProfileSwitchDecision.RequireAdminPin -> {
-                    val configuredPin = app.adminPin?.takeIf { it.isNotBlank() }
-                    if (configuredPin == null) {
+                    if (!app.adminPinStore.isConfigured()) {
                         overlayController.showBlockedOverlay(
                             packageName = packageName,
                             reason = "profile_switch_blocked_admin_pin_unset",
@@ -63,7 +62,7 @@ class GuardAccessibilityService : AccessibilityService() {
                         overlayController.showAdminPinPadOverlay(
                             title = "Profile Switch Blocked",
                             subtitle = "Locked to \"${switchDecision.lockedProfileLabel}\" in Guest Mode. Enter Admin PIN to switch profiles.",
-                            expectedPin = configuredPin,
+                            pinVerifier = { candidate -> app.adminPinStore.verify(candidate) },
                             onUnlocked = { overlayController.dismiss() },
                             onCancel = ::returnToLauncher,
                         )
