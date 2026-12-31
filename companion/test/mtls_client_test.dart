@@ -85,6 +85,7 @@ void main() {
       final receivedPaths = <String>[];
       Map<String, dynamic>? receivedPairBody;
       Map<String, dynamic>? receivedPolicyBody;
+      Map<String, dynamic>? receivedPinBody;
 
       final server = await HttpServer.bindSecure(
         InternetAddress.loopbackIPv4,
@@ -149,6 +150,37 @@ void main() {
                 'tombstone_timestamp_epoch_ms': 1767182500000,
               }),
             );
+        } else if (request.uri.path == '/v1/admin/pin') {
+          receivedPinBody = jsonDecode(rawBody) as Map<String, dynamic>;
+          request.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode({
+                'configured': true,
+                'rotated': receivedPinBody?.containsKey('current_pin') == true,
+              }),
+            );
+        } else if (request.uri.path == '/v1/apps') {
+          request.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode({
+                'apps': [
+                  {
+                    'package_name': 'com.netflix.ninja',
+                    'display_name': 'Netflix',
+                    'mode': 'locked_profile',
+                  },
+                  {
+                    'package_name': 'com.google.android.youtube.tv',
+                    'display_name': 'YouTube',
+                    'guest_mode': 'cast_only',
+                  },
+                ],
+              }),
+            );
         } else {
           request.response.statusCode = HttpStatus.notFound;
         }
@@ -211,6 +243,21 @@ void main() {
           1767182500000,
         );
 
+        final pinRes = await client.setAdminPin(
+          newPin: '739152',
+          currentPin: '482910',
+        );
+        expect(pinRes.configured, isTrue);
+        expect(pinRes.rotated, isTrue);
+        expect(receivedPinBody?['new_pin'], '739152');
+        expect(receivedPinBody?['current_pin'], '482910');
+
+        final appsRes = await client.fetchInstalledApps();
+        expect(appsRes.apps.length, 2);
+        expect(appsRes.apps[0].packageName, 'com.netflix.ninja');
+        expect(appsRes.apps[0].mode, 'locked_profile');
+        expect(appsRes.apps[1].mode, 'cast_only');
+
         expect(
           receivedPaths,
           [
@@ -219,6 +266,8 @@ void main() {
             'POST /v1/policy',
             'GET /v1/audit',
             'POST /v1/audit/erase',
+            'POST /v1/admin/pin',
+            'GET /v1/apps',
           ],
         );
       } finally {

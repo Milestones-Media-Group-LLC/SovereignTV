@@ -15,12 +15,27 @@ extension GuestPolicyModeWire on GuestPolicyMode {
       };
 }
 
+/// Parses wire mode string into [GuestPolicyMode], failing closed to [GuestPolicyMode.blocked].
+GuestPolicyMode parseGuestPolicyMode(String wireValue) => switch (wireValue) {
+      'locked_profile' => GuestPolicyMode.lockedProfile,
+      'cast_only' => GuestPolicyMode.castOnly,
+      'stateless_local' => GuestPolicyMode.stateless,
+      'blocked' => GuestPolicyMode.blocked,
+      _ => GuestPolicyMode.blocked,
+    };
+
 class GuestAppEntry {
   GuestAppEntry({
     required this.name,
     required this.packageName,
     required this.mode,
   });
+
+  factory GuestAppEntry.fromInstalledApp(TvInstalledApp app) => GuestAppEntry(
+        name: app.displayName,
+        packageName: app.packageName,
+        mode: parseGuestPolicyMode(app.mode),
+      );
 
   final String name;
   final String packageName;
@@ -45,17 +60,22 @@ class GuestRulesTab extends StatelessWidget {
     required this.syncStatus,
     required this.onSyncAll,
     required this.onAppModeChanged,
+    this.isLoadingApps = false,
+    this.onRefreshApps,
   });
 
   final PairedTv? activeTv;
   final List<GuestAppEntry> guestApps;
   final bool isSyncing;
+  final bool isLoadingApps;
   final String? syncStatus;
   final VoidCallback onSyncAll;
+  final VoidCallback? onRefreshApps;
   final void Function(GuestAppEntry app, GuestPolicyMode mode) onAppModeChanged;
 
   @override
   Widget build(BuildContext context) {
+    final busy = isSyncing || isLoadingApps;
     return ListView.separated(
       padding: const EdgeInsets.all(16),
       itemCount: guestApps.length + 1,
@@ -65,24 +85,38 @@ class GuestRulesTab extends StatelessWidget {
           return Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(
-                    child: Text(
-                      syncStatus ??
-                          (activeTv == null
-                              ? 'Not paired — guest rules are local only.'
-                              : 'Connected to ${activeTv!.deviceName} (mTLS pinned).'),
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
+                  Text(
+                    syncStatus ??
+                        (activeTv == null
+                            ? 'Not paired — showing default guest rules locally.'
+                            : 'Connected to ${activeTv!.deviceName} (mTLS pinned).'),
+                    style: Theme.of(context).textTheme.bodySmall,
                   ),
-                  const SizedBox(width: 12),
-                  M3Button.tonal(
-                    onPressed:
-                        (activeTv == null || isSyncing) ? null : onSyncAll,
-                    icon: const Icon(Icons.cloud_done_outlined),
-                    semanticLabel: 'Sync guest rules to TV',
-                    child: Text(isSyncing ? 'Syncing…' : 'Sync'),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      M3Button.tonal(
+                        onPressed: (activeTv == null || busy) ? null : onSyncAll,
+                        icon: const Icon(Icons.cloud_done_outlined),
+                        semanticLabel: 'Sync guest rules to TV',
+                        child: Text(isSyncing ? 'Syncing…' : 'Sync'),
+                      ),
+                      if (onRefreshApps != null)
+                        M3Button.outlined(
+                          onPressed:
+                              (activeTv == null || busy) ? null : onRefreshApps,
+                          icon: const Icon(Icons.apps_outlined),
+                          semanticLabel: 'Refresh installed TV apps',
+                          child: Text(
+                            isLoadingApps ? 'Loading…' : 'Refresh Apps',
+                          ),
+                        ),
+                    ],
                   ),
                 ],
               ),
