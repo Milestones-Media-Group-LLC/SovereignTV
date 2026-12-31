@@ -1,29 +1,25 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:projected_m3/projected_m3.dart';
 
+import 'src/guest_rules_tab.dart';
+import 'src/mtls_client.dart';
+import 'src/paired_tv_store.dart';
 import 'src/pairing_qr.dart';
 
-void main() {
-  runApp(const SovereignCompanionApp());
-}
+export 'src/guest_rules_tab.dart' show GuestPolicyMode;
 
-enum GuestPolicyMode { lockedProfile, castOnly, stateless, blocked }
+void main() => runApp(const SovereignCompanionApp());
 
-class _GuestAppEntry {
-  _GuestAppEntry({
-    required this.name,
-    required this.packageName,
-    required this.mode,
-  });
-
-  final String name;
-  final String packageName;
-  GuestPolicyMode mode;
-  final String lockedProfileLabel = 'Guest';
-}
+typedef MtlsClientFactory = PinnedMtlsClient Function(PairedTv tv);
 
 class SovereignCompanionApp extends StatelessWidget {
-  const SovereignCompanionApp({super.key});
+  const SovereignCompanionApp({super.key, this.store, this.clientFactory});
+
+  final PairedTvStore? store;
+  final MtlsClientFactory? clientFactory;
 
   @override
   Widget build(BuildContext context) {
@@ -37,40 +33,53 @@ class SovereignCompanionApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
-      home: const _CompanionHome(),
+      home: _CompanionHome(
+        store: store ?? PairedTvStore(),
+        clientFactory: clientFactory ?? PinnedMtlsClient.fromPairedTv,
+      ),
     );
   }
 }
 
 class _CompanionHome extends StatefulWidget {
-  const _CompanionHome();
+  const _CompanionHome({required this.store, required this.clientFactory});
+
+  final PairedTvStore store;
+  final MtlsClientFactory clientFactory;
 
   @override
   State<_CompanionHome> createState() => _CompanionHomeState();
 }
 
 class _CompanionHomeState extends State<_CompanionHome> {
-  int _tabIndex = 0;
-  QrPairingPayload? _pairedTv;
-  String? _pairError;
+  static const _companionDeviceId = 'sovereigntv-companion-flutter';
+  static const _companionDisplayName = 'SovereignTV Companion';
 
-  final List<_GuestAppEntry> _guestApps = [
-    _GuestAppEntry(
+  int _tabIndex = 0;
+  bool _isPairing = false;
+  bool _isSyncingPolicy = false;
+  String? _pairError;
+  String? _pairStatus;
+  String? _policySyncStatus;
+  String? _tvSessionState;
+
+  final List<GuestAppEntry> _guestApps = [
+    GuestAppEntry(
       name: 'Netflix',
       packageName: 'com.netflix.ninja',
       mode: GuestPolicyMode.lockedProfile,
     ),
-    _GuestAppEntry(
+    GuestAppEntry(
       name: 'YouTube',
       packageName: 'com.google.android.youtube.tv',
       mode: GuestPolicyMode.castOnly,
     ),
-    _GuestAppEntry(
+    GuestAppEntry(
       name: 'Live TV / HDMI',
       packageName: 'org.sovereigntv.livetv',
       mode: GuestPolicyMode.stateless,
     ),
-    _GuestAppEntry(
+    GuestAppEntry(
       name: 'Settings',
       packageName: 'com.android.settings',
       mode: GuestPolicyMode.blocked,
@@ -85,31 +94,169 @@ class _CompanionHomeState extends State<_CompanionHome> {
     super.dispose();
   }
 
-  void _handlePairInput() {
+  String _localCompanionFingerprint() =>
+      sha256.convert(utf8.encode(_companionDeviceId)).toString();
+
+  Future<void> _handlePairInput() async {
+    QrPairingPayload parsed;
     try {
-      final parsed = QrPairingPayload.parse(
+      parsed = QrPairingPayload.parse(
         _qrController.text,
         now: DateTime.now().toUtc(),
       );
-      setState(() {
-        _pairedTv = parsed;
-        _pairError = null;
-      });
     } on FormatException catch (e) {
       setState(() {
         _pairError = e.message;
+        _pairStatus = null;
       });
+      return;
     }
+
+    setState(() {
+      _isPairing = true;
+      _pairError = null;
+      _pairStatus =
+          'Connecting over pinned mTLS — press Allow on ${parsed.deviceName}…';
+    });
+
+    final candidateTv = PairedTv.fromPairingPayload(parsed);
+    final client = widget.clientFactory(candidateTv);
+    try {
+      final result = await client.pair(
+        qrPayload: parsed,
+        phoneDeviceId: _companionDeviceId,
+        phoneDisplayName: _companionDisplayName,
+        phoneCertFingerprintSha256: _localCompanionFingerprint(),
+      );
+      if (!mounted) return;
+      setState(() {
+        if (result.approved) {
+          widget.store.upsert(candidateTv);
+          _qrController.clear();
+          _pairError = null;
+          _pairStatus = 'Paired with ${candidateTv.deviceName} (mTLS pinned).';
+          _policySyncStatus = 'Ready to sync with ${candidateTv.deviceName}.';
+        } else {
+          _pairError = result.reason.isEmpty
+              ? 'Pairing was denied on the TV.'
+              : 'Pairing denied on TV: ${result.reason}';
+          _pairStatus = null;
+        }
+      });
+    } on MtlsPinMismatchException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _pairError = 'Security error: ${e.message}';
+        _pairStatus = null;
+      });
+    } on MtlsClientException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _pairError = e.message;
+        _pairStatus = null;
+      });
+    } finally {
+      client.close();
+      if (mounted) setState(() => _isPairing = false);
+    }
+  }
+
+  Future<void> _fetchActiveTvState() async {
+    final activeTv = widget.store.activeTv;
+    if (activeTv == null) return;
+    setState(() {
+      _pairError = null;
+      _pairStatus = 'Fetching TV state over pinned mTLS…';
+    });
+    final client = widget.clientFactory(activeTv);
+    try {
+      final snapshot = await client.fetchState();
+      if (!mounted) return;
+      setState(() {
+        _tvSessionState = snapshot.sessionState;
+        _pairStatus =
+            'Connected to ${activeTv.deviceName} (state: ${snapshot.sessionState}).';
+      });
+    } on MtlsClientException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _pairError = e.message;
+        _pairStatus = null;
+      });
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<void> _syncGuestPolicies({GuestAppEntry? singleApp}) async {
+    final activeTv = widget.store.activeTv;
+    if (activeTv == null) {
+      setState(() {
+        _policySyncStatus = 'Saved locally (pair a TV to sync over mTLS).';
+      });
+      return;
+    }
+
+    setState(() {
+      _isSyncingPolicy = true;
+      _policySyncStatus = 'Syncing guest rules to ${activeTv.deviceName}…';
+    });
+
+    final targets = singleApp != null ? [singleApp] : _guestApps;
+    final client = widget.clientFactory(activeTv);
+    try {
+      var allUpdated = true;
+      var lastReason = '';
+      for (final app in targets) {
+        final res = await client.updateGuestPolicy(app.toPolicyUpdate());
+        if (!res.updated) {
+          allUpdated = false;
+          lastReason = res.reason;
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        _policySyncStatus = allUpdated
+            ? 'Synced to ${activeTv.deviceName} (mTLS pinned).'
+            : 'TV rejected update: $lastReason';
+      });
+    } on MtlsClientException catch (e) {
+      if (!mounted) return;
+      setState(() => _policySyncStatus = 'Sync failed: ${e.message}');
+    } finally {
+      client.close();
+      if (mounted) setState(() => _isSyncingPolicy = false);
+    }
+  }
+
+  void _unpairActiveTv() {
+    final activeTv = widget.store.activeTv;
+    if (activeTv == null) return;
+    setState(() {
+      widget.store.remove(activeTv.deviceId);
+      _tvSessionState = null;
+      _pairStatus = 'Unpaired ${activeTv.deviceName}.';
+      _policySyncStatus = null;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final pages = [
       _buildPairTab(),
-      _buildGuestRulesTab(),
+      GuestRulesTab(
+        activeTv: widget.store.activeTv,
+        guestApps: _guestApps,
+        isSyncing: _isSyncingPolicy,
+        syncStatus: _policySyncStatus,
+        onSyncAll: _syncGuestPolicies,
+        onAppModeChanged: (app, mode) {
+          setState(() => app.mode = mode);
+          _syncGuestPolicies(singleApp: app);
+        },
+      ),
       _buildAuditTab(),
     ];
-
     return Scaffold(
       appBar: AppBar(title: const Text('SovereignTV')),
       body: pages[_tabIndex],
@@ -135,6 +282,7 @@ class _CompanionHomeState extends State<_CompanionHome> {
   }
 
   Widget _buildPairTab() {
+    final activeTv = widget.store.activeTv;
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
@@ -145,17 +293,41 @@ class _CompanionHomeState extends State<_CompanionHome> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  _pairedTv == null
-                      ? 'Not Paired'
-                      : 'Ready to Pair (mTLS Pinned)',
+                  activeTv == null ? 'Not Paired' : 'Paired (mTLS Pinned)',
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  _pairedTv == null
+                  activeTv == null
                       ? 'Scan the QR code shown on SovereignTV to pin its TLS certificate and request Allow on the TV.'
-                      : '${_pairedTv!.deviceName} (${_pairedTv!.host}:${_pairedTv!.tlsPort})\nFingerprint: ${_pairedTv!.tvCertFingerprintSha256.substring(0, 16)}…',
+                      : '${activeTv.deviceName} (${activeTv.host}:${activeTv.tlsPort})\n'
+                          'SHA-256 Pin: ${activeTv.tvCertFingerprintSha256.substring(0, 16)}…',
                 ),
+                if (_pairStatus != null) ...[
+                  const SizedBox(height: 8),
+                  Text(_pairStatus!,
+                      style: Theme.of(context).textTheme.bodySmall),
+                ],
+                if (activeTv != null) ...[
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      M3Button.tonal(
+                        onPressed: _isPairing ? null : _fetchActiveTvState,
+                        icon: const Icon(Icons.sync),
+                        semanticLabel: 'Fetch TV state',
+                        child: const Text('Check State'),
+                      ),
+                      const SizedBox(width: 8),
+                      M3Button.outlined(
+                        onPressed: _isPairing ? null : _unpairActiveTv,
+                        icon: const Icon(Icons.link_off),
+                        semanticLabel: 'Unpair TV',
+                        child: const Text('Unpair'),
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
@@ -173,84 +345,25 @@ class _CompanionHomeState extends State<_CompanionHome> {
         ),
         const SizedBox(height: 12),
         M3Button.filled(
-          onPressed: _handlePairInput,
+          onPressed: _isPairing ? null : _handlePairInput,
           icon: const Icon(Icons.verified_user_outlined),
-          semanticLabel: 'Validate and pin TV certificate',
-          child: const Text('Validate & Pin TV'),
+          semanticLabel: 'Pair TV over pinned mTLS',
+          child: Text(_isPairing ? 'Pairing…' : 'Pair TV (Pinned mTLS)'),
         ),
       ],
     );
   }
 
-  Widget _buildGuestRulesTab() {
-    return ListView.separated(
-      padding: const EdgeInsets.all(16),
-      itemCount: _guestApps.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 12),
-      itemBuilder: (context, index) {
-        final app = _guestApps[index];
-        return Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(app.name, style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 4),
-                Text(
-                  switch (app.mode) {
-                    GuestPolicyMode.lockedProfile =>
-                      'Pinned to "${app.lockedProfileLabel}" profile (no history leak)',
-                    GuestPolicyMode.castOnly =>
-                      'Cast from guest phone only (TV app browsing blocked)',
-                    GuestPolicyMode.stateless =>
-                      'Local input with no account history',
-                    GuestPolicyMode.blocked => 'Hidden and blocked in Guest Mode',
-                  },
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 12),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: M3ButtonGroup<GuestPolicyMode>(
-                    items: const [
-                      M3ButtonGroupItem(
-                        value: GuestPolicyMode.lockedProfile,
-                        label: Text('Lock'),
-                      ),
-                      M3ButtonGroupItem(
-                        value: GuestPolicyMode.castOnly,
-                        label: Text('Cast'),
-                      ),
-                      M3ButtonGroupItem(
-                        value: GuestPolicyMode.stateless,
-                        label: Text('Local'),
-                      ),
-                      M3ButtonGroupItem(
-                        value: GuestPolicyMode.blocked,
-                        label: Text('Block'),
-                      ),
-                    ],
-                    selected: {app.mode},
-                    onSelectionChanged: (selection) {
-                      setState(() => app.mode = selection.first);
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
   Widget _buildAuditTab() {
-    return const Center(
+    final activeTv = widget.store.activeTv;
+    return Center(
       child: Padding(
-        padding: EdgeInsets.all(24),
+        padding: const EdgeInsets.all(24),
         child: Text(
-          'Local-only append-only audit ledger.\nPair with your TV to inspect, export, or erase events.',
+          activeTv == null
+              ? 'Local-only append-only audit ledger.\nPair with your TV to inspect, export, or erase events.'
+              : 'Paired TV: ${activeTv.deviceName}\n'
+                  'Session state: ${_tvSessionState ?? 'Tap "Check State" to refresh'}',
           textAlign: TextAlign.center,
         ),
       ),
