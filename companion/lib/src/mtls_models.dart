@@ -109,3 +109,79 @@ class PolicyUpdateResponse {
   final bool updated;
   final String reason;
 }
+
+/// Response returned by `POST /v1/admin/pin`.
+class AdminPinResponse {
+  const AdminPinResponse({
+    required this.configured,
+    required this.rotated,
+    this.error,
+  });
+
+  factory AdminPinResponse.fromJson(Map<String, dynamic> json) {
+    return AdminPinResponse(
+      configured: json['configured'] == true,
+      rotated: json['rotated'] == true,
+      error: json['error'] as String?,
+    );
+  }
+
+  final bool configured;
+  final bool rotated;
+  final String? error;
+}
+
+/// Installed TV app entry returned by `GET /v1/apps`.
+class TvInstalledApp {
+  const TvInstalledApp({
+    required this.packageName,
+    required this.displayName,
+    required this.mode,
+  });
+
+  factory TvInstalledApp.fromJson(Map<String, dynamic> json) {
+    final pkg = (json['package_name'] as String?) ?? '';
+    final name = (json['display_name'] as String?) ?? pkg;
+    final mode = (json['mode'] as String?) ??
+        (json['guest_mode'] as String?) ??
+        'blocked';
+    return TvInstalledApp(
+      packageName: pkg,
+      displayName: name,
+      mode: mode,
+    );
+  }
+
+  final String packageName;
+  final String displayName;
+  final String mode;
+
+  Map<String, dynamic> toJson() => {
+        'package_name': packageName,
+        'display_name': displayName,
+        'mode': mode,
+      };
+}
+
+/// Snapshot returned by `GET /v1/apps`.
+class InstalledAppsResponse {
+  const InstalledAppsResponse({required this.apps});
+
+  factory InstalledAppsResponse.fromJson(Map<String, dynamic> json) {
+    final raw = json['apps'];
+    if (raw is! List) {
+      return const InstalledAppsResponse(apps: <TvInstalledApp>[]);
+    }
+    final parsed = <TvInstalledApp>[];
+    for (final item in raw) {
+      if (item is Map<String, dynamic>) {
+        parsed.add(TvInstalledApp.fromJson(item));
+      }
+    }
+    return InstalledAppsResponse(
+      apps: List<TvInstalledApp>.unmodifiable(parsed),
+    );
+  }
+
+  final List<TvInstalledApp> apps;
+}

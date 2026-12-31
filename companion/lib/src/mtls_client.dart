@@ -245,6 +245,29 @@ class PinnedMtlsClient {
     return AuditEraseResponse.fromJson(json);
   }
 
+  /// Configures or rotates the TV's Admin PIN (`POST /v1/admin/pin`).
+  Future<AdminPinResponse> setAdminPin({
+    required String newPin,
+    String? currentPin,
+  }) async {
+    if (!RegExp(r'^\d{4,8}$').hasMatch(newPin)) {
+      throw ArgumentError('Admin PIN must be 4 to 8 digits.');
+    }
+    final payload = <String, dynamic>{
+      'new_pin': newPin,
+      if (currentPin != null && currentPin.isNotEmpty)
+        'current_pin': currentPin,
+    };
+    final json = await _sendJson('POST', '/v1/admin/pin', body: payload);
+    return AdminPinResponse.fromJson(json);
+  }
+
+  /// Fetches the TV's installed Leanback apps and guest modes (`GET /v1/apps`).
+  Future<InstalledAppsResponse> fetchInstalledApps() async {
+    final json = await _sendJson('GET', '/v1/apps');
+    return InstalledAppsResponse.fromJson(json);
+  }
+
   Future<Map<String, dynamic>> _sendJson(
     String method,
     String path, {

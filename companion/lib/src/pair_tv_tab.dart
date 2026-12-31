@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:projected_m3/projected_m3.dart';
 
+import 'admin_pin_card.dart';
 import 'paired_tv_store.dart';
 
-/// Pair TV tab: displays active pinned TV, launches QR scanner, or accepts manual URI.
+/// Pair TV tab: displays active pinned TV, launches QR scanner, manual URI, and Admin PIN card.
 class PairTvTab extends StatelessWidget {
   const PairTvTab({
     super.key,
@@ -16,6 +17,10 @@ class PairTvTab extends StatelessWidget {
     required this.onPairSubmitted,
     required this.onCheckState,
     required this.onUnpair,
+    required this.isSavingPin,
+    required this.pinStatus,
+    required this.pinError,
+    required this.onSubmitAdminPin,
   });
 
   final PairedTv? activeTv;
@@ -27,6 +32,11 @@ class PairTvTab extends StatelessWidget {
   final VoidCallback onPairSubmitted;
   final VoidCallback onCheckState;
   final VoidCallback onUnpair;
+  final bool isSavingPin;
+  final String? pinStatus;
+  final String? pinError;
+  final Future<bool> Function(String newPin, String? currentPin)
+      onSubmitAdminPin;
 
   @override
   Widget build(BuildContext context) {
@@ -79,6 +89,15 @@ class PairTvTab extends StatelessWidget {
             ),
           ),
         ),
+        if (activeTv != null) ...[
+          const SizedBox(height: 16),
+          AdminPinCard(
+            isSaving: isSavingPin,
+            statusMessage: pinStatus,
+            errorMessage: pinError,
+            onSubmitPin: onSubmitAdminPin,
+          ),
+        ],
         const SizedBox(height: 16),
         M3Button.tonal(
           onPressed: isPairing ? null : onScanQr,
