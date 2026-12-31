@@ -43,7 +43,7 @@ class SovereignTvApp : Application() {
         private set
 
     @Volatile
-    var adminPin: String = DEFAULT_ADMIN_PIN
+    var adminPin: String? = null
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val approvalLock = Any()
@@ -152,6 +152,5 @@ class SovereignTvApp : Application() {
 
     companion object {
         private const val TAG = "SovereignTvApp"
-        private const val DEFAULT_ADMIN_PIN = "2468"
     }
 }
