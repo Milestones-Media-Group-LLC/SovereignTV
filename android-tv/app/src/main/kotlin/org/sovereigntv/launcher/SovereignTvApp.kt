@@ -4,6 +4,11 @@ import android.app.Application
 import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import org.sovereigntv.policy.AuditLedgerStore
 import org.sovereigntv.policy.CastProtocol
 import org.sovereigntv.policy.GuestAppPolicy
 import org.sovereigntv.policy.HouseholdProfile
@@ -13,14 +18,19 @@ import org.sovereigntv.policy.PolicyConfig
 import org.sovereigntv.policy.ProfileTier
 import org.sovereigntv.policy.QrPairingOffer
 import org.sovereigntv.policy.TvPolicyEngine
+import java.io.File
 import java.util.UUID
 
 /**
- * Application root holding the single [TvPolicyEngine], [PairingSessionManager], and LAN
- * [PairingServer] shared by [MainActivity] and [GuardAccessibilityService].
+ * Application root holding the single [TvPolicyEngine], [AuditLedgerStore],
+ * [PairingSessionManager], and LAN [PairingServer] shared by [MainActivity],
+ * [GuardAccessibilityService], and [SovereignEgressVpnService].
  */
 class SovereignTvApp : Application() {
     lateinit var engine: TvPolicyEngine
+        private set
+
+    lateinit var auditStore: AuditLedgerStore
         private set
 
     lateinit var tlsIdentity: TlsIdentity
@@ -32,6 +42,10 @@ class SovereignTvApp : Application() {
     lateinit var pairingServer: PairingServer
         private set
 
+    @Volatile
+    var adminPin: String = DEFAULT_ADMIN_PIN
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val approvalLock = Any()
     private var pendingApproval: CompletableDeferred<PairResponse>? = null
 
@@ -71,6 +85,9 @@ class SovereignTvApp : Application() {
             ),
         )
 
+        auditStore = AuditLedgerStore(File(filesDir, "audit_ledger.jsonl"))
+        auditStore.attachTo(engine, appScope)
+
         tlsIdentity = TlsIdentity()
         val tvFingerprint = tlsIdentity.certificateFingerprintSha256()
         val deviceName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "SovereignTV"
@@ -84,6 +101,7 @@ class SovereignTvApp : Application() {
             tlsIdentity = tlsIdentity,
             pairingManager = pairingManager,
             engine = engine,
+            auditStore = auditStore,
             onApprovalRequired = { _ ->
                 val deferred = CompletableDeferred<PairResponse>()
                 synchronized(approvalLock) {
@@ -128,10 +146,12 @@ class SovereignTvApp : Application() {
 
     override fun onTerminate() {
         pairingServer.stop()
+        appScope.cancel()
         super.onTerminate()
     }
 
     companion object {
         private const val TAG = "SovereignTvApp"
+        private const val DEFAULT_ADMIN_PIN = "2468"
     }
 }
