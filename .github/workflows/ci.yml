@@ -51,10 +51,21 @@ jobs:
           flutter analyze --no-fatal-infos
           flutter test
 
+  android-tv-core:
+    name: "Kotlin TV Core Policy"
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/milestones-media-group-llc/sovereigntv-android-tv-builder:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run :core-policy:test
+        working-directory: android-tv
+        run: gradle --no-daemon -Dkotlin.compiler.execution.strategy=in-process :core-policy:test
+
   all-gates:
     name: "All Quality Gates Passed"
     runs-on: ubuntu-latest
-    needs: [scripts-check, dart-core, flutter-companion]
+    needs: [scripts-check, dart-core, flutter-companion, android-tv-core]
     if: always()
     steps:
       - name: Verify all required jobs succeeded
@@ -62,6 +73,8 @@ jobs:
           echo "scripts-check: ${{ needs.scripts-check.result }}"
           echo "dart-core: ${{ needs.dart-core.result }}"
           echo "flutter-companion: ${{ needs.flutter-companion.result }}"
+          echo "android-tv-core: ${{ needs.android-tv-core.result }}"
           test "${{ needs.scripts-check.result }}" = "success"
           test "${{ needs.dart-core.result }}" = "success"
           test "${{ needs.flutter-companion.result }}" = "success"
+          test "${{ needs.android-tv-core.result }}" = "success"

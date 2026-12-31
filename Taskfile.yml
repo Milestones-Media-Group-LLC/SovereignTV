@@ -67,6 +67,11 @@ tasks:
     cmds:
       - bash -n scripts/*.sh
 
+  proto:gen:
+    desc: Generate Protobuf bindings for Android TV and Flutter companion
+    cmds:
+      - ./scripts/gen-proto.sh
+
   core:test:
     desc: Analyze and test the Dart core policy prototype
     dir: core
