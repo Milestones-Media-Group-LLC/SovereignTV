@@ -52,5 +52,15 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/guard_accessibility_config" />
         </service>
+
+        <!-- Local-only DNS telemetry egress sinkhole (zero cloud relay) -->
+        <service
+            android:name=".SovereignEgressVpnService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

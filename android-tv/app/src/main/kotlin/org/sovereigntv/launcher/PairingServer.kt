@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONException
 import org.json.JSONObject
+import org.sovereigntv.policy.AuditLedgerStore
 import org.sovereigntv.policy.PairRequest
 import org.sovereigntv.policy.PairResponse
 import org.sovereigntv.policy.PairSubmissionResult
@@ -25,6 +26,7 @@ import java.io.OutputStream
 import java.net.SocketException
 import java.nio.charset.StandardCharsets
 import java.security.cert.X509Certificate
+import java.time.Instant
 import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
@@ -40,6 +42,7 @@ class PairingServer(
     private val tlsIdentity: TlsIdentity,
     private val pairingManager: PairingSessionManager,
     private val engine: TvPolicyEngine,
+    private val auditStore: AuditLedgerStore,
     private val port: Int = QrPairingOffer.DEFAULT_TLS_PORT,
     private val approvalTimeoutMs: Long = DEFAULT_APPROVAL_TIMEOUT_MS,
     private val onApprovalRequired: suspend (PairRequest) -> PairResponse,
@@ -127,11 +130,14 @@ class PairingServer(
 
     private suspend fun routeRequest(request: HttpRequest, peerFp: String?): HttpResponse {
         val path = request.path.substringBefore('?')
+        val query = request.path.substringAfter('?', "")
         return when {
             request.method == "POST" && path == "/v1/pair" -> handlePair(request.body, peerFp)
             request.method == "GET" && path == "/v1/state" -> handleGetState(peerFp)
             (request.method == "POST" || request.method == "PUT") && path == "/v1/policy" ->
                 handleUpdatePolicy(request.body, peerFp)
+            request.method == "GET" && path == "/v1/audit" -> handleGetAudit(query, peerFp)
+            request.method == "POST" && path == "/v1/audit/erase" -> handleEraseAudit(peerFp)
             else -> HttpResponse(404, JSONObject().put("error", "not_found"))
         }
     }
@@ -234,6 +240,33 @@ class PairingServer(
         } else {
             HttpResponse(400, JSONObject().put("updated", false).put("error", "policy_rejected"))
         }
+    }
+
+    private fun handleGetAudit(query: String, peerFp: String?): HttpResponse {
+        if (peerFp == null || !pairingManager.isPhoneApproved(peerFp)) {
+            return HttpResponse(401, JSONObject().put("error", "untrusted_client"))
+        }
+        val limit = query.split('&')
+            .firstOrNull { it.startsWith("limit=") }
+            ?.substringAfter("limit=")
+            ?.toIntOrNull()
+            ?: AuditLedgerStore.DEFAULT_LIMIT
+        return HttpResponse(200, JSONObject(auditStore.exportJson(limit)))
+    }
+
+    private fun handleEraseAudit(peerFp: String?): HttpResponse {
+        if (peerFp == null || !pairingManager.isPhoneApproved(peerFp)) {
+            return HttpResponse(401, JSONObject().put("error", "untrusted_client"))
+        }
+        val now = Instant.now()
+        engine.eraseLedger(now)
+        val tombstoneMs = auditStore.eraseWithTombstone(now)
+        return HttpResponse(
+            200,
+            JSONObject()
+                .put("erased", true)
+                .put("tombstone_timestamp_epoch_ms", tombstoneMs),
+        )
     }
 
     private fun extractPeerFingerprint(socket: SSLSocket): String? = try {
