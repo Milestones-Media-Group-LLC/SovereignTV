@@ -1,0 +1,51 @@
+name: "Build Container Images"
+
+on:
+  push:
+    branches: [integration, main]
+    paths:
+      - "docker/**"
+      - ".github/workflows/build-images.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ghcr.io/milestones-media-group-llc
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build and push android-tv-builder
+        uses: docker/build-push-action@v6
+        with:
+          context: docker/android-tv-builder
+          push: true
+          tags: |
+            ${{ env.IMAGE_PREFIX }}/sovereigntv-android-tv-builder:latest
+            ${{ env.IMAGE_PREFIX }}/sovereigntv-android-tv-builder:${{ github.sha }}
+
+      - name: Build and push companion-builder
+        uses: docker/build-push-action@v6
+        with:
+          context: docker/companion-builder
+          push: true
+          build-args: |
+            BASE_IMAGE=${{ env.IMAGE_PREFIX }}/sovereigntv-android-tv-builder:${{ github.sha }}
+          tags: |
+            ${{ env.IMAGE_PREFIX }}/sovereigntv-companion-builder:latest
+            ${{ env.IMAGE_PREFIX }}/sovereigntv-companion-builder:${{ github.sha }}
