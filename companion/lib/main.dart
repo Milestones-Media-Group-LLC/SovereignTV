@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
 
+import 'src/app_locks_section.dart';
 import 'src/audit_tab.dart';
 import 'src/companion_controller.dart';
+import 'src/dashboard_locks_controller.dart';
+import 'src/family_dashboard_tab.dart';
 import 'src/guest_rules_tab.dart';
+import 'src/mtls_client.dart';
 import 'src/pair_tv_tab.dart';
 import 'src/paired_tv_store.dart';
 import 'src/qr_scanner_sheet.dart';
@@ -26,6 +30,8 @@ class SovereignCompanionApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final resolvedStore = store ?? PairedTvStore();
+    final resolvedFactory = clientFactory ?? PinnedMtlsClient.fromPairedTv;
     return MaterialApp(
       title: 'SovereignTV Companion',
       debugShowCheckedModeBanner: false,
@@ -38,8 +44,12 @@ class SovereignCompanionApp extends StatelessWidget {
       ),
       home: _CompanionHome(
         controller: CompanionController(
-          store: store,
-          clientFactory: clientFactory,
+          store: resolvedStore,
+          clientFactory: resolvedFactory,
+        ),
+        dashboardController: DashboardLocksController(
+          store: resolvedStore,
+          clientFactory: resolvedFactory,
         ),
         qrCameraBuilder: qrCameraBuilder,
       ),
@@ -50,10 +60,12 @@ class SovereignCompanionApp extends StatelessWidget {
 class _CompanionHome extends StatefulWidget {
   const _CompanionHome({
     required this.controller,
+    required this.dashboardController,
     this.qrCameraBuilder,
   });
 
   final CompanionController controller;
+  final DashboardLocksController dashboardController;
   final QrCameraViewBuilder? qrCameraBuilder;
 
   @override
@@ -65,11 +77,13 @@ class _CompanionHomeState extends State<_CompanionHome> {
   final _qrController = TextEditingController();
 
   CompanionController get _c => widget.controller;
+  DashboardLocksController get _d => widget.dashboardController;
 
   @override
   void dispose() {
     _qrController.dispose();
     _c.dispose();
+    _d.dispose();
     super.dispose();
   }
 
@@ -85,56 +99,88 @@ class _CompanionHomeState extends State<_CompanionHome> {
 
   Future<void> _pairFromField() async {
     final ok = await _c.pairWithQrUri(_qrController.text);
-    if (ok && mounted) {
-      _qrController.clear();
-    }
+    if (ok && mounted) _qrController.clear();
   }
+
+  Widget _buildPairPage() => PairTvTab(
+        activeTv: _c.activeTv,
+        isPairing: _c.isPairing,
+        pairStatus: _c.pairStatus,
+        pairError: _c.pairError,
+        qrController: _qrController,
+        onScanQr: _openQrScanner,
+        onPairSubmitted: _pairFromField,
+        onCheckState: _c.fetchActiveTvState,
+        onUnpair: _c.unpairActiveTv,
+        isSavingPin: _c.isSavingPin,
+        pinStatus: _c.pinStatus,
+        pinError: _c.pinError,
+        onSubmitAdminPin: _c.setAdminPin,
+      );
+
+  Widget _buildGuestPage() => GuestRulesTab(
+        activeTv: _c.activeTv,
+        guestApps: _c.guestApps,
+        isSyncing: _c.isSyncingPolicy,
+        isLoadingApps: _c.isLoadingApps,
+        syncStatus: _c.policySyncStatus,
+        onSyncAll: _c.syncGuestPolicies,
+        onRefreshApps: _c.refreshInstalledApps,
+        onAppModeChanged: (app, mode) {
+          setState(() => app.mode = mode);
+          _c.syncGuestPolicies(singleApp: app);
+        },
+        locksSection: AppLocksSection(
+          activeTv: _c.activeTv,
+          guestApps: _c.guestApps,
+          locksConfig: _d.locksConfig,
+          isBusy: _d.isLocksBusy,
+          statusMessage: _d.locksStatus,
+          onRefreshLocks: _d.refreshLocks,
+          onToggleAppLock: _d.toggleAppLock,
+          onToggleGroupLock: _d.toggleGroupLock,
+          onAddGroup: _d.addGroup,
+          onDeleteGroup: _d.deleteGroup,
+        ),
+      );
+
+  Widget _buildDashboardPage() => FamilyDashboardTab(
+        activeTv: _c.activeTv,
+        events: _d.events,
+        chores: _d.chores,
+        isBusy: _d.isDashboardBusy,
+        statusMessage: _d.dashboardStatus,
+        onRefresh: _d.refreshDashboard,
+        onSync: _d.syncDashboard,
+        onAddEvent: _d.addEvent,
+        onDeleteEvent: _d.deleteEvent,
+        onImportIcs: (ics) => _d.syncDashboard(icsText: ics),
+        onAddChore: _d.addChore,
+        onToggleChore: _d.toggleChore,
+        onDeleteChore: _d.deleteChore,
+      );
+
+  Widget _buildAuditPage() => AuditTab(
+        activeTv: _c.activeTv,
+        events: _c.auditEvents,
+        isLoading: _c.isLoadingAudit,
+        statusMessage: _c.auditStatus,
+        errorMessage: _c.auditError,
+        onRefresh: _c.refreshAuditLedger,
+        onEraseConfirmed: _c.eraseAuditLedger,
+      );
 
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: _c,
+      listenable: Listenable.merge([_c, _d]),
       builder: (context, _) {
         final pages = [
-          PairTvTab(
-            activeTv: _c.activeTv,
-            isPairing: _c.isPairing,
-            pairStatus: _c.pairStatus,
-            pairError: _c.pairError,
-            qrController: _qrController,
-            onScanQr: _openQrScanner,
-            onPairSubmitted: _pairFromField,
-            onCheckState: _c.fetchActiveTvState,
-            onUnpair: _c.unpairActiveTv,
-            isSavingPin: _c.isSavingPin,
-            pinStatus: _c.pinStatus,
-            pinError: _c.pinError,
-            onSubmitAdminPin: _c.setAdminPin,
-          ),
-          GuestRulesTab(
-            activeTv: _c.activeTv,
-            guestApps: _c.guestApps,
-            isSyncing: _c.isSyncingPolicy,
-            isLoadingApps: _c.isLoadingApps,
-            syncStatus: _c.policySyncStatus,
-            onSyncAll: _c.syncGuestPolicies,
-            onRefreshApps: _c.refreshInstalledApps,
-            onAppModeChanged: (app, mode) {
-              setState(() => app.mode = mode);
-              _c.syncGuestPolicies(singleApp: app);
-            },
-          ),
-          AuditTab(
-            activeTv: _c.activeTv,
-            events: _c.auditEvents,
-            isLoading: _c.isLoadingAudit,
-            statusMessage: _c.auditStatus,
-            errorMessage: _c.auditError,
-            onRefresh: _c.refreshAuditLedger,
-            onEraseConfirmed: _c.eraseAuditLedger,
-          ),
+          _buildPairPage(),
+          _buildGuestPage(),
+          _buildDashboardPage(),
+          _buildAuditPage(),
         ];
-
         return Scaffold(
           appBar: AppBar(title: const Text('SovereignTV')),
           body: pages[_tabIndex],
@@ -148,7 +194,11 @@ class _CompanionHomeState extends State<_CompanionHome> {
               ),
               NavigationDestination(
                 icon: Icon(Icons.shield_outlined),
-                label: 'Guest Rules',
+                label: 'Guest & Locks',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.calendar_month_outlined),
+                label: 'Dashboard',
               ),
               NavigationDestination(
                 icon: Icon(Icons.receipt_long_outlined),
