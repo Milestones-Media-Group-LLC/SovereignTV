@@ -19,6 +19,9 @@ class AppLocksSection extends StatelessWidget {
     required this.onToggleGroupLock,
     required this.onAddGroup,
     required this.onDeleteGroup,
+    this.onToggleGroupChoreGate,
+    this.onUpsertProfileGate,
+    this.onDeleteProfileGate,
   });
 
   final PairedTv? activeTv;
@@ -31,6 +34,10 @@ class AppLocksSection extends StatelessWidget {
   final void Function(AppLockGroup group, bool requirePin) onToggleGroupLock;
   final void Function(String name, List<String> packages) onAddGroup;
   final void Function(String groupId) onDeleteGroup;
+  final void Function(AppLockGroup group, bool requireChores)?
+      onToggleGroupChoreGate;
+  final void Function(ChoreGateProfile profile)? onUpsertProfileGate;
+  final void Function(String profileId)? onDeleteProfileGate;
 
   Widget _buildDialogAppRow(
     GuestAppEntry app,
@@ -147,6 +154,111 @@ class AppLocksSection extends StatelessWidget {
           ),
       ];
 
+  Future<void> _showAddProfileGateDialog(BuildContext context) async {
+    var profileId = '';
+    var assignee = '';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Chore-Gate Kid Profile'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              onChanged: (v) => profileId = v,
+              decoration: const InputDecoration(
+                labelText: 'Profile ID (e.g. kid-leo)',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              onChanged: (v) => assignee = v,
+              decoration: const InputDecoration(
+                labelText: 'Chore assignee (e.g. Leo)',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          M3Button.text(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            semanticLabel: 'Cancel kid chore gate',
+            child: const Text('Cancel'),
+          ),
+          M3Button.filled(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            semanticLabel: 'Save kid chore gate',
+            child: const Text('Save Gate'),
+          ),
+        ],
+      ),
+    );
+    final pid = profileId.trim();
+    final who = assignee.trim();
+    if (confirmed == true && pid.isNotEmpty && who.isNotEmpty) {
+      onUpsertProfileGate?.call(ChoreGateProfile(
+        profileId: pid,
+        assignee: who,
+        requireChoresComplete: true,
+      ));
+    }
+  }
+
+  Widget _buildGroupTile(BuildContext context, AppLockGroup group) {
+    final gate = group.choreGate;
+    final sub = gate.requireChoresComplete
+        ? '${group.packages.length} app(s) · Chores gate (${gate.assignee ?? 'All'})'
+        : '${group.packages.length} app(s)';
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(group.name),
+                    Text(sub, style: Theme.of(context).textTheme.bodySmall),
+                  ],
+                ),
+              ),
+              M3Switch(
+                value: group.requirePin,
+                semanticLabel: 'Require Admin PIN for ${group.name}',
+                onChanged: (v) => onToggleGroupLock(group, v),
+              ),
+              IconButton(
+                tooltip: 'Delete group',
+                icon: const Icon(Icons.delete_outline),
+                onPressed: () => onDeleteGroup(group.id),
+              ),
+            ],
+          ),
+          if (onToggleGroupChoreGate != null)
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Lock until chores/schoolwork done',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+                M3Switch(
+                  value: gate.requireChoresComplete,
+                  semanticLabel: 'Require chores complete for ${group.name}',
+                  onChanged: (v) => onToggleGroupChoreGate!(group, v),
+                ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
   List<Widget> _buildGroupRows(BuildContext context) => [
         Text('App Groups (${locksConfig.appGroups.length})',
             style: Theme.of(context).textTheme.titleSmall),
@@ -155,36 +267,55 @@ class AppLocksSection extends StatelessWidget {
           const Text('No app groups yet. Tap Add Group to create one.')
         else
           for (final group in locksConfig.appGroups)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(group.name),
-                        Text(
-                          '${group.packages.length} app(s)',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ],
-                    ),
-                  ),
-                  M3Switch(
-                    value: group.requirePin,
-                    semanticLabel: 'Require Admin PIN for ${group.name}',
-                    onChanged: (v) => onToggleGroupLock(group, v),
-                  ),
-                  IconButton(
-                    tooltip: 'Delete group',
-                    icon: const Icon(Icons.delete_outline),
-                    onPressed: () => onDeleteGroup(group.id),
-                  ),
-                ],
-              ),
-            ),
+            _buildGroupTile(context, group),
       ];
+
+  List<Widget> _buildProfileChoreGates(BuildContext context) {
+    final profiles = locksConfig.choreGateProfiles;
+    return [
+      Row(
+        children: [
+          Expanded(
+            child: Text('Kid Profile Chore Gates (${profiles.length})',
+                style: Theme.of(context).textTheme.titleSmall),
+          ),
+          if (onUpsertProfileGate != null)
+            M3Button.tonal(
+              onPressed:
+                  isBusy ? null : () => _showAddProfileGateDialog(context),
+              icon: const Icon(Icons.checklist_rtl),
+              semanticLabel: 'Add kid profile chore gate',
+              child: const Text('Add Kid Gate'),
+            ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      if (profiles.isEmpty)
+        const Text('No profile chore gates yet.')
+      else
+        for (final p in profiles)
+          Row(
+            children: [
+              Expanded(child: Text('${p.profileId} (${p.assignee})')),
+              M3Switch(
+                value: p.requireChoresComplete,
+                semanticLabel: 'Lock ${p.profileId} until chores done',
+                onChanged: onUpsertProfileGate == null
+                    ? null
+                    : (v) => onUpsertProfileGate!(
+                          p.copyWith(requireChoresComplete: v),
+                        ),
+              ),
+              if (onDeleteProfileGate != null)
+                IconButton(
+                  tooltip: 'Delete profile gate',
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: () => onDeleteProfileGate!(p.profileId),
+                ),
+            ],
+          ),
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -199,6 +330,11 @@ class AppLocksSection extends StatelessWidget {
             ..._buildPerAppRows(context),
             const Divider(height: 24),
             ..._buildGroupRows(context),
+            if (onUpsertProfileGate != null ||
+                locksConfig.choreGateProfiles.isNotEmpty) ...[
+              const Divider(height: 24),
+              ..._buildProfileChoreGates(context),
+            ],
           ],
         ),
       ),

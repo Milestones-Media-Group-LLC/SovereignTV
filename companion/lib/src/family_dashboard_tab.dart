@@ -28,15 +28,19 @@ class FamilyDashboardTab extends StatelessWidget {
     required this.onAddChore,
     required this.onToggleChore,
     required this.onDeleteChore,
+    this.isOverlayVisible = false,
+    this.onToggleOverlay,
   });
 
   final PairedTv? activeTv;
   final List<FamilyCalendarEvent> events;
   final List<FamilyChore> chores;
   final bool isBusy;
+  final bool isOverlayVisible;
   final String? statusMessage;
   final VoidCallback onRefresh;
   final VoidCallback onSync;
+  final ValueChanged<bool>? onToggleOverlay;
   final void Function(String title, String member) onAddEvent;
   final void Function(String eventId) onDeleteEvent;
   final void Function(String icsText) onImportIcs;
@@ -136,6 +140,19 @@ class FamilyDashboardTab extends StatelessWidget {
     if (confirmed == true && text.isNotEmpty) onImportIcs(text);
   }
 
+  Widget _buildOverlayRow(bool paired) => Row(
+        children: [
+          const Expanded(
+            child: Text('Float Over Current App (Music Mode)'),
+          ),
+          M3Switch(
+            value: isOverlayVisible,
+            onChanged: (!paired || isBusy) ? null : onToggleOverlay,
+            semanticLabel: 'Float dashboard over current app',
+          ),
+        ],
+      );
+
   Widget _buildHeaderCard(BuildContext context, bool paired) {
     final subtitle = statusMessage ??
         (paired
@@ -177,6 +194,10 @@ class FamilyDashboardTab extends StatelessWidget {
                 ),
               ],
             ),
+            if (onToggleOverlay != null) ...[
+              const Divider(height: 20),
+              _buildOverlayRow(paired),
+            ],
           ],
         ),
       ),

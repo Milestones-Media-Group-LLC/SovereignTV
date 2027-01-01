@@ -15,6 +15,7 @@ class DashboardLocksController extends ChangeNotifier {
   final MtlsClientFactory clientFactory;
 
   bool isDashboardBusy = false;
+  bool isOverlayVisible = false;
   bool isLocksBusy = false;
   String? dashboardStatus;
   String? locksStatus;
@@ -149,6 +150,31 @@ class DashboardLocksController extends ChangeNotifier {
     }
   }
 
+  Future<void> setDashboardOverlay(bool visible) async {
+    final tv = _activeTv;
+    if (tv == null) return;
+    isDashboardBusy = true;
+    dashboardStatus = visible
+        ? 'Floating dashboard over current app on ${tv.deviceName}…'
+        : 'Hiding floating dashboard on ${tv.deviceName}…';
+    notifyListeners();
+
+    final client = clientFactory(tv);
+    try {
+      final res = await client.setDashboardOverlay(visible: visible);
+      isOverlayVisible = res.visible;
+      dashboardStatus = res.visible
+          ? 'Dashboard floating over current app (Music Mode).'
+          : 'Dashboard overlay hidden.';
+    } on MtlsClientException catch (e) {
+      dashboardStatus = 'Overlay toggle failed: ${e.message}';
+    } finally {
+      client.close();
+      isDashboardBusy = false;
+      notifyListeners();
+    }
+  }
+
   Future<void> refreshLocks() async {
     final tv = _activeTv;
     if (tv == null) return;
@@ -198,30 +224,47 @@ class DashboardLocksController extends ChangeNotifier {
     }
   }
 
+  AppLocksConfig _copyLocks({
+    Set<String>? lockedPackages,
+    List<AppLockGroup>? appGroups,
+    List<ChoreGateProfile>? choreGateProfiles,
+  }) =>
+      AppLocksConfig(
+        lockedPackages: lockedPackages ?? locksConfig.lockedPackages,
+        choreGatedPackages: locksConfig.choreGatedPackages,
+        appGroups: appGroups ?? locksConfig.appGroups,
+        choreGateProfiles: choreGateProfiles ?? locksConfig.choreGateProfiles,
+      );
+
   void toggleAppLock(String packageName, bool locked) {
     final updated = Set<String>.from(locksConfig.lockedPackages);
-    if (locked) {
-      updated.add(packageName);
-    } else {
-      updated.remove(packageName);
-    }
-    _persistLocks(AppLocksConfig(
-      lockedPackages: Set<String>.unmodifiable(updated),
-      appGroups: locksConfig.appGroups,
-    ));
+    locked ? updated.add(packageName) : updated.remove(packageName);
+    _persistLocks(_copyLocks(lockedPackages: Set<String>.unmodifiable(updated)));
   }
 
   void toggleGroupLock(AppLockGroup group, bool requirePin) {
     final updatedGroups = locksConfig.appGroups
         .map((g) => g.id == group.id ? g.copyWith(requirePin: requirePin) : g)
         .toList(growable: false);
-    _persistLocks(AppLocksConfig(
-      lockedPackages: locksConfig.lockedPackages,
-      appGroups: updatedGroups,
-    ));
+    _persistLocks(_copyLocks(appGroups: updatedGroups));
   }
 
-  void addGroup(String name, List<String> packages) {
+  void toggleGroupChoreGate(AppLockGroup group, bool requireChores) {
+    final updatedGroups = locksConfig.appGroups
+        .map(
+          (g) => g.id == group.id
+              ? g.copyWith(
+                  choreGate: g.choreGate.copyWith(
+                    requireChoresComplete: requireChores,
+                  ),
+                )
+              : g,
+        )
+        .toList(growable: false);
+    _persistLocks(_copyLocks(appGroups: updatedGroups));
+  }
+
+  void addGroup(String name, List<String> packages, {ChoreGateOptions? gate}) {
     final updatedGroups = [
       ...locksConfig.appGroups,
       AppLockGroup(
@@ -229,21 +272,29 @@ class DashboardLocksController extends ChangeNotifier {
         name: name,
         packages: List<String>.unmodifiable(packages),
         requirePin: true,
+        choreGate: gate ?? const ChoreGateOptions(),
       ),
     ];
-    _persistLocks(AppLocksConfig(
-      lockedPackages: locksConfig.lockedPackages,
-      appGroups: updatedGroups,
-    ));
+    _persistLocks(_copyLocks(appGroups: updatedGroups));
   }
 
   void deleteGroup(String groupId) {
     final updatedGroups = locksConfig.appGroups
         .where((g) => g.id != groupId)
         .toList(growable: false);
-    _persistLocks(AppLocksConfig(
-      lockedPackages: locksConfig.lockedPackages,
-      appGroups: updatedGroups,
-    ));
+    _persistLocks(_copyLocks(appGroups: updatedGroups));
+  }
+
+  void upsertChoreGateProfile(ChoreGateProfile profile) {
+    final others = locksConfig.choreGateProfiles
+        .where((p) => p.profileId != profile.profileId);
+    _persistLocks(_copyLocks(choreGateProfiles: [...others, profile]));
+  }
+
+  void deleteChoreGateProfile(String profileId) {
+    final remaining = locksConfig.choreGateProfiles
+        .where((p) => p.profileId != profileId)
+        .toList(growable: false);
+    _persistLocks(_copyLocks(choreGateProfiles: remaining));
   }
 }
