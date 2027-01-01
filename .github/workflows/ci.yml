@@ -21,14 +21,14 @@ jobs:
     name: "Shell Scripts Syntax"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: bash -n scripts/*.sh
 
   dart-core:
     name: "Dart Core Policy"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dart-lang/setup-dart@v1
         with:
           sdk: stable
@@ -42,7 +42,7 @@ jobs:
     name: "Flutter Companion"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -58,7 +58,7 @@ jobs:
     container:
       image: ghcr.io/milestones-media-group-llc/sovereigntv-android-tv-builder:latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Run :core-policy:test
         working-directory: android-tv
         run: gradle --no-daemon -Dkotlin.compiler.execution.strategy=in-process :core-policy:test
