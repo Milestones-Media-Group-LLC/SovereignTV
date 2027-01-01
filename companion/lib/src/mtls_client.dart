@@ -212,41 +212,30 @@ class PinnedMtlsClient {
   }
 
   /// Fetches the current TV session & policy state from `GET /v1/state`.
-  Future<TvStateSnapshot> fetchState() async {
-    final json = await _sendJson('GET', '/v1/state');
-    return TvStateSnapshot.fromJson(json);
-  }
+  Future<TvStateSnapshot> fetchState() async =>
+      TvStateSnapshot.fromJson(await _sendJson('GET', '/v1/state'));
 
   /// Pushes a Guest Mode per-app policy update to `POST /v1/policy`.
   Future<PolicyUpdateResponse> updateGuestPolicy(
     GuestAppPolicyUpdate policy,
-  ) async {
-    final json = await _sendJson('POST', '/v1/policy', body: policy.toJson());
-    return PolicyUpdateResponse.fromJson(json);
-  }
+  ) async =>
+      PolicyUpdateResponse.fromJson(
+        await _sendJson('POST', '/v1/policy', body: policy.toJson()),
+      );
 
   /// Fetches recent local audit events from `GET /v1/audit?limit=...`.
   Future<AuditLedgerResponse> fetchAuditLedger({int limit = 100}) async {
-    if (limit < 1) {
-      throw ArgumentError.value(limit, 'limit', 'Must be >= 1.');
-    }
-    final json = await _sendJson(
-      'GET',
-      '/v1/audit',
-      queryParameters: {'limit': limit.toString()},
+    if (limit < 1) throw ArgumentError.value(limit, 'limit', 'Must be >= 1.');
+    return AuditLedgerResponse.fromJson(
+      await _sendJson('GET', '/v1/audit', queryParameters: {'limit': '$limit'}),
     );
-    return AuditLedgerResponse.fromJson(json);
   }
 
   /// Erases the TV's local audit ledger (`POST /v1/audit/erase`).
-  Future<AuditEraseResponse> eraseAuditLedger() async {
-    final json = await _sendJson(
-      'POST',
-      '/v1/audit/erase',
-      body: const <String, dynamic>{},
-    );
-    return AuditEraseResponse.fromJson(json);
-  }
+  Future<AuditEraseResponse> eraseAuditLedger() async =>
+      AuditEraseResponse.fromJson(
+        await _sendJson('POST', '/v1/audit/erase', body: const {}),
+      );
 
   /// Configures or rotates the TV's Admin PIN (`POST /v1/admin/pin`).
   Future<AdminPinResponse> setAdminPin({
@@ -294,34 +283,39 @@ class PinnedMtlsClient {
     return FamilyDashboardSnapshot.fromJson(json);
   }
 
-  /// Toggles a family chore's completion state on the TV (`POST /v1/dashboard/chore/toggle`).
   Future<ChoreToggleResult> toggleChore(
     String choreId, {
     bool? completed,
   }) async {
-    final payload = <String, dynamic>{
-      'chore_id': choreId,
-      'completed': ?completed,
-    };
     final json = await _sendJson(
       'POST',
       '/v1/dashboard/chore/toggle',
-      body: payload,
+      body: {'chore_id': choreId, 'completed': ?completed},
     );
     return ChoreToggleResult.fromJson(json);
   }
 
-  /// Fetches per-app and app-group Admin PIN lock rules (`GET /v1/locks`).
-  Future<AppLocksConfig> fetchAppLocks() async {
-    final json = await _sendJson('GET', '/v1/locks');
-    return AppLocksConfig.fromJson(json);
+  /// Toggles the over-any-app Skylight dashboard overlay (`POST /v1/dashboard/overlay`).
+  Future<DashboardOverlayResult> setDashboardOverlay({
+    required bool visible,
+  }) async {
+    final json = await _sendJson(
+      'POST',
+      '/v1/dashboard/overlay',
+      body: {'visible': visible},
+    );
+    return DashboardOverlayResult.fromJson(json);
   }
 
-  /// Saves per-app and app-group Admin PIN lock rules (`POST /v1/locks`).
-  Future<AppLocksConfig> saveAppLocks(AppLocksConfig config) async {
-    final json = await _sendJson('POST', '/v1/locks', body: config.toJson());
-    return AppLocksConfig.fromJson(json);
-  }
+  /// Fetches per-app and app-group Admin PIN / chore lock rules (`GET /v1/locks`).
+  Future<AppLocksConfig> fetchAppLocks() async =>
+      AppLocksConfig.fromJson(await _sendJson('GET', '/v1/locks'));
+
+  /// Saves per-app and app-group Admin PIN / chore lock rules (`POST /v1/locks`).
+  Future<AppLocksConfig> saveAppLocks(AppLocksConfig config) async =>
+      AppLocksConfig.fromJson(
+        await _sendJson('POST', '/v1/locks', body: config.toJson()),
+      );
 
   Future<Map<String, dynamic>> _decodeResponse(
     HttpClientResponse response,

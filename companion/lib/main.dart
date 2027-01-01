@@ -139,8 +139,11 @@ class _CompanionHomeState extends State<_CompanionHome> {
           onRefreshLocks: _d.refreshLocks,
           onToggleAppLock: _d.toggleAppLock,
           onToggleGroupLock: _d.toggleGroupLock,
+          onToggleGroupChoreGate: _d.toggleGroupChoreGate,
           onAddGroup: _d.addGroup,
           onDeleteGroup: _d.deleteGroup,
+          onUpsertProfileGate: _d.upsertChoreGateProfile,
+          onDeleteProfileGate: _d.deleteChoreGateProfile,
         ),
       );
 
@@ -149,9 +152,11 @@ class _CompanionHomeState extends State<_CompanionHome> {
         events: _d.events,
         chores: _d.chores,
         isBusy: _d.isDashboardBusy,
+        isOverlayVisible: _d.isOverlayVisible,
         statusMessage: _d.dashboardStatus,
         onRefresh: _d.refreshDashboard,
         onSync: _d.syncDashboard,
+        onToggleOverlay: _d.setDashboardOverlay,
         onAddEvent: _d.addEvent,
         onDeleteEvent: _d.deleteEvent,
         onImportIcs: (ics) => _d.syncDashboard(icsText: ics),
