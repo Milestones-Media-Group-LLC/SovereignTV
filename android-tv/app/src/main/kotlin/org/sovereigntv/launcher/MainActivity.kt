@@ -72,16 +72,31 @@ class MainActivity : ComponentActivity() {
                 val sessionState by engine.state.collectAsState()
                 val pairingState by app.pairingManager.state.collectAsState()
                 val approvedPhones by app.pairingManager.approvedPhones.collectAsState()
+                val dashboardSnapshot by app.dashboardStore.snapshot.collectAsState()
                 val installedApps = remember { app.appCatalog.loadInstalledApps() }
                 val visibleApps = remember(installedApps, sessionState) {
                     AppCatalog.filterForSession(installedApps, sessionState, engine.config)
                 }
                 var launchNotice by remember { mutableStateOf<String?>(null) }
+                var showDashboard by remember { mutableStateOf(false) }
 
                 LaunchedEffect(Unit) {
                     if (app.pairingManager.state.value is PairingState.Idle) {
                         app.startPairingOffer()
                     }
+                }
+
+                if (showDashboard) {
+                    FamilyDashboardOverlay(
+                        snapshot = dashboardSnapshot,
+                        onToggleChore = { chore ->
+                            app.dashboardStore.toggleChore(chore.id)?.let { updated ->
+                                engine.dispatch(TvEvent.ChoreToggled(Instant.now(), updated.id, updated.completed))
+                            }
+                        },
+                        onClose = { showDashboard = false },
+                    )
+                    return@MaterialTheme
                 }
 
                 Column(
@@ -93,7 +108,11 @@ class MainActivity : ComponentActivity() {
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     LauncherHeader(sessionState = sessionState, pairedCount = approvedPhones.size)
-                    ProfileControlRow(engine = engine, onClearNotice = { launchNotice = null })
+                    ProfileControlRow(
+                        engine = engine,
+                        onClearNotice = { launchNotice = null },
+                        onOpenDashboard = { showDashboard = true },
+                    )
                     LeanbackAppGridRow(
                         apps = visibleApps,
                         launchNotice = launchNotice,
@@ -132,6 +151,8 @@ class MainActivity : ComponentActivity() {
             }
             is LaunchDecision.RequireCastOnly ->
                 "${item.displayName} is Cast Only in Guest Mode — cast from your phone."
+            is LaunchDecision.RequireAdminPin ->
+                "${item.displayName} requires Admin PIN (${decision.lockSource})."
             is LaunchDecision.Deny ->
                 "${item.displayName} blocked (${decision.reason})."
         }
@@ -172,6 +193,7 @@ private fun LauncherHeader(sessionState: SessionState, pairedCount: Int) {
 private fun ProfileControlRow(
     engine: org.sovereigntv.policy.TvPolicyEngine,
     onClearNotice: () -> Unit,
+    onOpenDashboard: () -> Unit,
 ) {
     Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         Button(onClick = {
@@ -186,6 +208,7 @@ private fun ProfileControlRow(
             onClearNotice()
             engine.dispatch(TvEvent.GuestSessionStarted(Instant.now(), "guest-${System.currentTimeMillis()}"))
         }) { Text("Guest Mode") }
+        Button(onClick = onOpenDashboard) { Text("Family Board") }
         Button(onClick = {
             onClearNotice()
             engine.dispatch(TvEvent.SessionLocked(Instant.now()))

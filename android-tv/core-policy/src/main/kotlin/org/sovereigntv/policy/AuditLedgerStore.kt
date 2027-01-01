@@ -128,6 +128,9 @@ public class AuditLedgerStore(
             is TvEvent.ScreenTimeTicked -> "screen_time_ticked"
             is TvEvent.NetworkEgressBlocked -> "network_egress_blocked"
             is TvEvent.LedgerErased -> "ledger_erased"
+            is TvEvent.AppPinUnlockGranted -> "app_pin_unlock_granted"
+            is TvEvent.AppPinUnlockDenied -> "app_pin_unlock_denied"
+            is TvEvent.ChoreToggled -> "chore_toggled"
         }
 
         /** Serializes [event] into a single-line JSON object matching the `/v1/audit` schema. */
@@ -181,6 +184,19 @@ public class AuditLedgerStore(
                 "reason" to jsonString(event.reason),
             )
             is TvEvent.LedgerErased -> "{}"
+            is TvEvent.AppPinUnlockGranted -> jsonObject(
+                "package_name" to jsonString(event.packageName),
+                "lock_source" to jsonString(event.lockSource),
+            )
+            is TvEvent.AppPinUnlockDenied -> jsonObject(
+                "package_name" to jsonString(event.packageName),
+                "lock_source" to jsonString(event.lockSource),
+                "reason" to jsonString(event.reason),
+            )
+            is TvEvent.ChoreToggled -> jsonObject(
+                "chore_id" to jsonString(event.choreId),
+                "completed" to event.completed.toString(),
+            )
         }
 
         private fun jsonObject(vararg entries: Pair<String, String>): String =

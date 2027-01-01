@@ -11,6 +11,7 @@ import kotlinx.coroutines.cancel
 import org.sovereigntv.policy.AdminPinStore
 import org.sovereigntv.policy.AuditLedgerStore
 import org.sovereigntv.policy.CastProtocol
+import org.sovereigntv.policy.FamilyDashboardStore
 import org.sovereigntv.policy.GuestAppPolicy
 import org.sovereigntv.policy.HouseholdProfile
 import org.sovereigntv.policy.PairResponse
@@ -34,6 +35,9 @@ class SovereignTvApp : Application() {
         private set
 
     lateinit var adminPinStore: AdminPinStore
+        private set
+
+    lateinit var dashboardStore: FamilyDashboardStore
         private set
 
     lateinit var appCatalog: AppCatalog
@@ -91,6 +95,7 @@ class SovereignTvApp : Application() {
         auditStore = AuditLedgerStore(File(filesDir, "audit_ledger.jsonl"))
         auditStore.attachTo(engine, appScope)
         adminPinStore = AdminPinStore(File(filesDir, "admin_pin.pbkdf2"))
+        dashboardStore = FamilyDashboardStore(File(filesDir, "family_dashboard.json"))
         appCatalog = AppCatalog(this)
 
         tlsIdentity = TlsIdentity()
@@ -108,6 +113,7 @@ class SovereignTvApp : Application() {
             engine = engine,
             auditStore = auditStore,
             adminPinStore = adminPinStore,
+            dashboardStore = dashboardStore,
             installedAppsProvider = { appCatalog.loadInstalledApps() },
             onApprovalRequired = { _ ->
                 val deferred = CompletableDeferred<PairResponse>()

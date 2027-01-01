@@ -1,6 +1,11 @@
 package org.sovereigntv.launcher
 
+import org.json.JSONArray
 import org.json.JSONObject
+import org.sovereigntv.policy.AppGroup
+import org.sovereigntv.policy.CalendarEvent
+import org.sovereigntv.policy.FamilyChore
+import org.sovereigntv.policy.PolicyConfig
 import java.io.BufferedInputStream
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
@@ -89,4 +94,52 @@ internal object HttpWireCodec {
         }
         return null
     }
+
+    fun serializeLocks(cfg: PolicyConfig, includeUpdated: Boolean): JSONObject {
+        val groupsJson = JSONArray()
+        for (g in cfg.appGroups) {
+            groupsJson.put(
+                JSONObject()
+                    .put("id", g.id)
+                    .put("name", g.name)
+                    .put("packages", JSONArray(g.packages.sorted()))
+                    .put("require_pin", g.requirePin),
+            )
+        }
+        return JSONObject().apply {
+            if (includeUpdated) put("updated", true)
+            put("locked_packages", JSONArray(cfg.lockedPackages.sorted()))
+            put("app_groups", groupsJson)
+        }
+    }
+
+    fun parseCalendarEvents(arr: JSONArray): List<CalendarEvent> =
+        (0 until arr.length()).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = obj.optString("id", "").ifBlank { "ev-$i" }
+            val title = obj.optString("title", "").ifBlank { return@mapNotNull null }
+            val member = obj.optString("member", "").ifBlank { obj.optString("member_name", "Family") }
+            val color = obj.optString("color_hex", "#3B82F6")
+            val start = obj.optLong("start_epoch_ms", 0L)
+            CalendarEvent(id, title, member, color, start, obj.optLong("end_epoch_ms", start))
+        }
+
+    fun parseChores(arr: JSONArray): List<FamilyChore> =
+        (0 until arr.length()).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = obj.optString("id", "").ifBlank { "ch-$i" }
+            val title = obj.optString("title", "").ifBlank { return@mapNotNull null }
+            FamilyChore(id, title, obj.optString("assignee", "Family"), obj.optBoolean("completed", false))
+        }
+
+    fun parseStringSet(arr: JSONArray?): Set<String> =
+        if (arr == null) emptySet() else (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }.toSet()
+
+    fun parseAppGroups(arr: JSONArray?): List<AppGroup> =
+        if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = obj.optString("id", "").ifBlank { return@mapNotNull null }
+            val name = obj.optString("name", id)
+            AppGroup(id, name, parseStringSet(obj.optJSONArray("packages")), obj.optBoolean("require_pin", true))
+        }
 }

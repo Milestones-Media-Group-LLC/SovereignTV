@@ -92,4 +92,24 @@ public sealed interface TvEvent {
     ) : TvEvent
 
     public data class LedgerErased(override val timestamp: Instant) : TvEvent
+
+    // --- App/group PIN locks & Family Dashboard ---
+    public data class AppPinUnlockGranted(
+        override val timestamp: Instant,
+        val packageName: String,
+        val lockSource: String,
+    ) : TvEvent
+
+    public data class AppPinUnlockDenied(
+        override val timestamp: Instant,
+        val packageName: String,
+        val lockSource: String,
+        val reason: String,
+    ) : TvEvent
+
+    public data class ChoreToggled(
+        override val timestamp: Instant,
+        val choreId: String,
+        val completed: Boolean,
+    ) : TvEvent
 }

@@ -76,6 +76,14 @@ public sealed interface SessionState {
     ) : SessionState
 }
 
+/** Named group of apps sharing a single Admin PIN lock toggle (e.g., Streaming, Games). */
+public data class AppGroup(
+    val id: String,
+    val name: String,
+    val packages: Set<String>,
+    val requirePin: Boolean = true,
+)
+
 /**
  * Local-only policy configuration owned exclusively by the household.
  */
@@ -84,9 +92,18 @@ public data class PolicyConfig(
     val defaultGuestPolicy: GuestAppPolicy = GuestAppPolicy.Blocked,
     val householdProfiles: Map<String, HouseholdProfile> = emptyMap(),
     val telemetryAllowed: Boolean = false,
+    val lockedPackages: Set<String> = emptySet(),
+    val appGroups: List<AppGroup> = emptyList(),
 ) {
     public fun policyForGuest(packageName: String): GuestAppPolicy =
         guestAppPolicies[packageName] ?: defaultGuestPolicy
+
+    /** Returns `"app"` or `"group:<name>"` when [packageName] requires an Admin PIN, else `null`. */
+    public fun pinLockSourceFor(packageName: String): String? {
+        if (packageName in lockedPackages) return "app"
+        val group = appGroups.firstOrNull { it.requirePin && packageName in it.packages }
+        return group?.let { "group:${it.name}" }
+    }
 }
 
 /** Result returned by the launch gatekeeper for any app window change or launch request. */
@@ -104,6 +121,11 @@ public sealed interface LaunchDecision {
         val packageName: String,
         val protocols: Set<CastProtocol>,
         val requirePairingPin: Boolean,
+    ) : LaunchDecision
+
+    public data class RequireAdminPin(
+        val packageName: String,
+        val lockSource: String,
     ) : LaunchDecision
 
     public data class Deny(
