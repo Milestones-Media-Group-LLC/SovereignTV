@@ -4,11 +4,13 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 
 import 'audit_models.dart';
+import 'dashboard_models.dart';
 import 'mtls_models.dart';
 import 'paired_tv_store.dart';
 import 'pairing_qr.dart';
 
 export 'audit_models.dart';
+export 'dashboard_models.dart';
 export 'mtls_models.dart';
 
 final RegExp _sha256HexPattern = RegExp(r'^[0-9a-f]{64}$');
@@ -76,6 +78,21 @@ class MtlsPinMismatchException extends MtlsClientException {
   final String? observedFingerprint;
 }
 
+/// Optional client mTLS identity and timeout configuration for [PinnedMtlsClient].
+class MtlsClientOptions {
+  const MtlsClientOptions({
+    this.clientCertificateChainBytes,
+    this.clientPrivateKeyBytes,
+    this.connectionTimeout = const Duration(seconds: 10),
+    this.requestTimeout = const Duration(seconds: 30),
+  });
+
+  final List<int>? clientCertificateChainBytes;
+  final List<int>? clientPrivateKeyBytes;
+  final Duration connectionTimeout;
+  final Duration requestTimeout;
+}
+
 /// Strictly pinned mTLS HTTP client for talking to SovereignTV on the LAN.
 ///
 /// Uses `SecurityContext(withTrustedRoots: false)` so every server certificate
@@ -86,10 +103,7 @@ class PinnedMtlsClient {
     required this.host,
     required this.tlsPort,
     required String pinnedFingerprintSha256,
-    List<int>? clientCertificateChainBytes,
-    List<int>? clientPrivateKeyBytes,
-    this.connectionTimeout = const Duration(seconds: 10),
-    this.requestTimeout = const Duration(seconds: 30),
+    this.options = const MtlsClientOptions(),
   }) : pinnedFingerprintSha256 = pinnedFingerprintSha256.trim().toLowerCase() {
     if (host.trim().isEmpty) {
       throw ArgumentError.value(host, 'host', 'Host must not be empty.');
@@ -106,57 +120,46 @@ class PinnedMtlsClient {
     }
 
     final context = SecurityContext(withTrustedRoots: false);
-    if (clientCertificateChainBytes != null && clientPrivateKeyBytes != null) {
-      context.useCertificateChainBytes(clientCertificateChainBytes);
-      context.usePrivateKeyBytes(clientPrivateKeyBytes);
+    final certBytes = options.clientCertificateChainBytes;
+    final keyBytes = options.clientPrivateKeyBytes;
+    if (certBytes != null && keyBytes != null) {
+      context.useCertificateChainBytes(certBytes);
+      context.usePrivateKeyBytes(keyBytes);
     }
 
     _httpClient = HttpClient(context: context)
-      ..connectionTimeout = connectionTimeout
+      ..connectionTimeout = options.connectionTimeout
       ..badCertificateCallback = _handleCertificate;
   }
 
   factory PinnedMtlsClient.fromQrPayload(
     QrPairingPayload payload, {
-    List<int>? clientCertificateChainBytes,
-    List<int>? clientPrivateKeyBytes,
-    Duration connectionTimeout = const Duration(seconds: 10),
-    Duration requestTimeout = const Duration(seconds: 30),
+    MtlsClientOptions options = const MtlsClientOptions(),
   }) {
     return PinnedMtlsClient(
       host: payload.host,
       tlsPort: payload.tlsPort,
       pinnedFingerprintSha256: payload.tvCertFingerprintSha256,
-      clientCertificateChainBytes: clientCertificateChainBytes,
-      clientPrivateKeyBytes: clientPrivateKeyBytes,
-      connectionTimeout: connectionTimeout,
-      requestTimeout: requestTimeout,
+      options: options,
     );
   }
 
   factory PinnedMtlsClient.fromPairedTv(
     PairedTv tv, {
-    List<int>? clientCertificateChainBytes,
-    List<int>? clientPrivateKeyBytes,
-    Duration connectionTimeout = const Duration(seconds: 10),
-    Duration requestTimeout = const Duration(seconds: 30),
+    MtlsClientOptions options = const MtlsClientOptions(),
   }) {
     return PinnedMtlsClient(
       host: tv.host,
       tlsPort: tv.tlsPort,
       pinnedFingerprintSha256: tv.tvCertFingerprintSha256,
-      clientCertificateChainBytes: clientCertificateChainBytes,
-      clientPrivateKeyBytes: clientPrivateKeyBytes,
-      connectionTimeout: connectionTimeout,
-      requestTimeout: requestTimeout,
+      options: options,
     );
   }
 
   final String host;
   final int tlsPort;
   final String pinnedFingerprintSha256;
-  final Duration connectionTimeout;
-  final Duration requestTimeout;
+  final MtlsClientOptions options;
 
   late final HttpClient _httpClient;
   String? _lastRejectedFingerprint;
@@ -268,6 +271,76 @@ class PinnedMtlsClient {
     return InstalledAppsResponse.fromJson(json);
   }
 
+  /// Fetches the TV's Skylight-style family dashboard (`GET /v1/dashboard`).
+  Future<FamilyDashboardSnapshot> fetchDashboard() async {
+    final json = await _sendJson('GET', '/v1/dashboard');
+    return FamilyDashboardSnapshot.fromJson(json);
+  }
+
+  /// Saves family calendar events, chores, and optional RFC-5545 `.ics` text (`POST /v1/dashboard`).
+  Future<FamilyDashboardSnapshot> saveDashboard({
+    List<FamilyCalendarEvent>? events,
+    List<FamilyChore>? chores,
+    String? icsText,
+  }) async {
+    final payload = <String, dynamic>{
+      if (events != null)
+        'events': events.map((e) => e.toJson()).toList(growable: false),
+      if (chores != null)
+        'chores': chores.map((c) => c.toJson()).toList(growable: false),
+      if (icsText != null && icsText.trim().isNotEmpty) 'ics_text': icsText,
+    };
+    final json = await _sendJson('POST', '/v1/dashboard', body: payload);
+    return FamilyDashboardSnapshot.fromJson(json);
+  }
+
+  /// Toggles a family chore's completion state on the TV (`POST /v1/dashboard/chore/toggle`).
+  Future<ChoreToggleResult> toggleChore(
+    String choreId, {
+    bool? completed,
+  }) async {
+    final payload = <String, dynamic>{
+      'chore_id': choreId,
+      'completed': ?completed,
+    };
+    final json = await _sendJson(
+      'POST',
+      '/v1/dashboard/chore/toggle',
+      body: payload,
+    );
+    return ChoreToggleResult.fromJson(json);
+  }
+
+  /// Fetches per-app and app-group Admin PIN lock rules (`GET /v1/locks`).
+  Future<AppLocksConfig> fetchAppLocks() async {
+    final json = await _sendJson('GET', '/v1/locks');
+    return AppLocksConfig.fromJson(json);
+  }
+
+  /// Saves per-app and app-group Admin PIN lock rules (`POST /v1/locks`).
+  Future<AppLocksConfig> saveAppLocks(AppLocksConfig config) async {
+    final json = await _sendJson('POST', '/v1/locks', body: config.toJson());
+    return AppLocksConfig.fromJson(json);
+  }
+
+  Future<Map<String, dynamic>> _decodeResponse(
+    HttpClientResponse response,
+  ) async {
+    final text = await utf8.decodeStream(response);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw MtlsClientException(
+        'TV returned HTTP ${response.statusCode}: $text',
+        statusCode: response.statusCode,
+      );
+    }
+    if (text.trim().isEmpty) return const <String, dynamic>{};
+    final decoded = jsonDecode(text);
+    if (decoded is! Map<String, dynamic>) {
+      throw const MtlsClientException('Expected JSON object response from TV.');
+    }
+    return decoded;
+  }
+
   Future<Map<String, dynamic>> _sendJson(
     String method,
     String path, {
@@ -289,7 +362,7 @@ class PinnedMtlsClient {
     try {
       final request = await _httpClient
           .openUrl(method, uri)
-          .timeout(connectionTimeout);
+          .timeout(options.connectionTimeout);
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
       if (body != null) {
         final encoded = utf8.encode(jsonEncode(body));
@@ -297,26 +370,8 @@ class PinnedMtlsClient {
         request.headers.contentLength = encoded.length;
         request.add(encoded);
       }
-
-      final response = await request.close().timeout(requestTimeout);
-      final responseText = await utf8.decodeStream(response);
-
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw MtlsClientException(
-          'TV returned HTTP ${response.statusCode}: $responseText',
-          statusCode: response.statusCode,
-        );
-      }
-      if (responseText.trim().isEmpty) {
-        return const <String, dynamic>{};
-      }
-      final decoded = jsonDecode(responseText);
-      if (decoded is! Map<String, dynamic>) {
-        throw const MtlsClientException(
-          'Expected JSON object response from TV.',
-        );
-      }
-      return decoded;
+      final response = await request.close().timeout(options.requestTimeout);
+      return await _decodeResponse(response);
     } on HandshakeException {
       if (_lastRejectedFingerprint != null) {
         throw MtlsPinMismatchException(

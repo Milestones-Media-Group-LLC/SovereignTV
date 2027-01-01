@@ -13,6 +13,15 @@ extension GuestPolicyModeWire on GuestPolicyMode {
         GuestPolicyMode.stateless => 'stateless_local',
         GuestPolicyMode.blocked => 'blocked',
       };
+
+  String describeForProfile(String profileLabel) => switch (this) {
+        GuestPolicyMode.lockedProfile =>
+          'Pinned to "$profileLabel" profile (no history leak)',
+        GuestPolicyMode.castOnly =>
+          'Cast from guest phone only (TV app browsing blocked)',
+        GuestPolicyMode.stateless => 'Local input with no account history',
+        GuestPolicyMode.blocked => 'Hidden and blocked in Guest Mode',
+      };
 }
 
 /// Parses wire mode string into [GuestPolicyMode], failing closed to [GuestPolicyMode.blocked].
@@ -62,6 +71,7 @@ class GuestRulesTab extends StatelessWidget {
     required this.onAppModeChanged,
     this.isLoadingApps = false,
     this.onRefreshApps,
+    this.locksSection,
   });
 
   final PairedTv? activeTv;
@@ -72,110 +82,93 @@ class GuestRulesTab extends StatelessWidget {
   final VoidCallback onSyncAll;
   final VoidCallback? onRefreshApps;
   final void Function(GuestAppEntry app, GuestPolicyMode mode) onAppModeChanged;
+  final Widget? locksSection;
+
+  static const _modeItems = [
+    M3ButtonGroupItem(value: GuestPolicyMode.lockedProfile, label: Text('Lock')),
+    M3ButtonGroupItem(value: GuestPolicyMode.castOnly, label: Text('Cast')),
+    M3ButtonGroupItem(value: GuestPolicyMode.stateless, label: Text('Local')),
+    M3ButtonGroupItem(value: GuestPolicyMode.blocked, label: Text('Block')),
+  ];
+
+  Widget _buildHeaderCard(BuildContext context, bool disabled) {
+    final subtitle = syncStatus ??
+        (activeTv == null
+            ? 'Not paired — showing default guest rules locally.'
+            : 'Connected to ${activeTv!.deviceName} (mTLS pinned).');
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                M3Button.tonal(
+                  onPressed: disabled ? null : onSyncAll,
+                  icon: const Icon(Icons.cloud_done_outlined),
+                  semanticLabel: 'Sync guest rules to TV',
+                  child: Text(isSyncing ? 'Syncing…' : 'Sync'),
+                ),
+                if (onRefreshApps != null)
+                  M3Button.outlined(
+                    onPressed: disabled ? null : onRefreshApps,
+                    icon: const Icon(Icons.apps_outlined),
+                    semanticLabel: 'Refresh installed TV apps',
+                    child: Text(isLoadingApps ? 'Loading…' : 'Refresh Apps'),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAppCard(BuildContext context, GuestAppEntry app) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(app.name, style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(
+              app.mode.describeForProfile(app.lockedProfileLabel),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 12),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: M3ButtonGroup<GuestPolicyMode>(
+                items: _modeItems,
+                selected: {app.mode},
+                onSelectionChanged: (sel) => onAppModeChanged(app, sel.first),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    final busy = isSyncing || isLoadingApps;
+    final disabled = activeTv == null || isSyncing || isLoadingApps;
+    final tail = locksSection == null ? 0 : 1;
     return ListView.separated(
       padding: const EdgeInsets.all(16),
-      itemCount: guestApps.length + 1,
+      itemCount: guestApps.length + 1 + tail,
       separatorBuilder: (_, _) => const SizedBox(height: 12),
       itemBuilder: (context, index) {
-        if (index == 0) {
-          return Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    syncStatus ??
-                        (activeTv == null
-                            ? 'Not paired — showing default guest rules locally.'
-                            : 'Connected to ${activeTv!.deviceName} (mTLS pinned).'),
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      M3Button.tonal(
-                        onPressed: (activeTv == null || busy) ? null : onSyncAll,
-                        icon: const Icon(Icons.cloud_done_outlined),
-                        semanticLabel: 'Sync guest rules to TV',
-                        child: Text(isSyncing ? 'Syncing…' : 'Sync'),
-                      ),
-                      if (onRefreshApps != null)
-                        M3Button.outlined(
-                          onPressed:
-                              (activeTv == null || busy) ? null : onRefreshApps,
-                          icon: const Icon(Icons.apps_outlined),
-                          semanticLabel: 'Refresh installed TV apps',
-                          child: Text(
-                            isLoadingApps ? 'Loading…' : 'Refresh Apps',
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          );
-        }
-
-        final app = guestApps[index - 1];
-        return Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(app.name, style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 4),
-                Text(
-                  switch (app.mode) {
-                    GuestPolicyMode.lockedProfile =>
-                      'Pinned to "${app.lockedProfileLabel}" profile (no history leak)',
-                    GuestPolicyMode.castOnly =>
-                      'Cast from guest phone only (TV app browsing blocked)',
-                    GuestPolicyMode.stateless =>
-                      'Local input with no account history',
-                    GuestPolicyMode.blocked => 'Hidden and blocked in Guest Mode',
-                  },
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 12),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: M3ButtonGroup<GuestPolicyMode>(
-                    items: const [
-                      M3ButtonGroupItem(
-                        value: GuestPolicyMode.lockedProfile,
-                        label: Text('Lock'),
-                      ),
-                      M3ButtonGroupItem(
-                        value: GuestPolicyMode.castOnly,
-                        label: Text('Cast'),
-                      ),
-                      M3ButtonGroupItem(
-                        value: GuestPolicyMode.stateless,
-                        label: Text('Local'),
-                      ),
-                      M3ButtonGroupItem(
-                        value: GuestPolicyMode.blocked,
-                        label: Text('Block'),
-                      ),
-                    ],
-                    selected: {app.mode},
-                    onSelectionChanged: (selection) =>
-                        onAppModeChanged(app, selection.first),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
+        if (index == 0) return _buildHeaderCard(context, disabled);
+        if (index > guestApps.length) return locksSection!;
+        return _buildAppCard(context, guestApps[index - 1]);
       },
     );
   }
