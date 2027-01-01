@@ -15,9 +15,17 @@ import java.time.Instant
  *   "Loosening a rule always needs the Admin PIN/password; tightening never does."
  */
 public class TvPolicyEngine(
-    public val config: PolicyConfig,
+    config: PolicyConfig,
     initialState: SessionState = SessionState.Locked,
 ) {
+    @Volatile
+    private var _config: PolicyConfig = config
+    public val config: PolicyConfig
+        get() = _config
+
+    private val lock = Any()
+    private val unlockedPackages = mutableSetOf<String>()
+
     private val _state = MutableStateFlow(initialState)
     public val state: StateFlow<SessionState> = _state.asStateFlow()
 
@@ -28,15 +36,40 @@ public class TvPolicyEngine(
     public val ledger: List<TvEvent>
         get() = _ledger.toList()
 
+    /** Replaces per-app and app-group PIN locks and clears stale session unlocks. */
+    public fun updateAppLocks(lockedPackages: Set<String>, appGroups: List<AppGroup>) {
+        synchronized(lock) {
+            _config = _config.copy(lockedPackages = lockedPackages, appGroups = appGroups)
+            unlockedPackages.clear()
+        }
+    }
+
+    /** Grants a session-scoped Admin PIN unlock for [packageName] until lock/curfew/session change. */
+    public fun unlockPackageForSession(packageName: String, timestamp: Instant = Instant.now()) {
+        val source = synchronized(lock) {
+            unlockedPackages.add(packageName)
+            _config.pinLockSourceFor(packageName) ?: "app"
+        }
+        dispatch(TvEvent.AppPinUnlockGranted(timestamp, packageName, source))
+    }
+
     /** Evaluates whether [packageName] may be opened in the current [SessionState]. */
     public fun evaluateAppLaunch(packageName: String): LaunchDecision =
         when (val current = _state.value) {
             SessionState.Locked -> LaunchDecision.Deny(packageName, "session_locked")
             is SessionState.CurfewEnforced -> LaunchDecision.Deny(packageName, "curfew_enforced")
             is SessionState.Maintenance -> LaunchDecision.Deny(packageName, "maintenance_mode")
-            is SessionState.HouseholdActive -> evaluateHouseholdLaunch(packageName, current)
-            is SessionState.GuestActive -> evaluateGuestLaunch(packageName)
+            is SessionState.HouseholdActive -> checkPinLock(packageName)
+                ?: evaluateHouseholdLaunch(packageName, current)
+            is SessionState.GuestActive -> checkPinLock(packageName)
+                ?: evaluateGuestLaunch(packageName)
         }
+
+    private fun checkPinLock(packageName: String): LaunchDecision.RequireAdminPin? {
+        val source = _config.pinLockSourceFor(packageName) ?: return null
+        val isUnlocked = synchronized(lock) { packageName in unlockedPackages }
+        return if (isUnlocked) null else LaunchDecision.RequireAdminPin(packageName, source)
+    }
 
     private fun evaluateHouseholdLaunch(
         packageName: String,
@@ -75,13 +108,18 @@ public class TvPolicyEngine(
         record(event)
 
         when (event) {
-            is TvEvent.SessionLocked -> _state.value = SessionState.Locked
+            is TvEvent.SessionLocked -> {
+                synchronized(lock) { unlockedPackages.clear() }
+                _state.value = SessionState.Locked
+            }
             is TvEvent.HouseholdSessionStarted -> {
                 config.householdProfiles[event.profileId]?.let { profile ->
+                    synchronized(lock) { unlockedPackages.clear() }
                     _state.value = SessionState.HouseholdActive(profile = profile)
                 }
             }
             is TvEvent.GuestSessionStarted -> {
+                synchronized(lock) { unlockedPackages.clear() }
                 _state.value = SessionState.GuestActive(
                     sessionId = event.sessionId,
                     startedAt = event.timestamp,
@@ -91,10 +129,12 @@ public class TvPolicyEngine(
             is TvEvent.GuestSessionEnded -> {
                 val current = _state.value
                 if (current is SessionState.GuestActive && current.sessionId == event.sessionId) {
+                    synchronized(lock) { unlockedPackages.clear() }
                     _state.value = SessionState.Locked
                 }
             }
             is TvEvent.CurfewTriggered -> {
+                synchronized(lock) { unlockedPackages.clear() }
                 _state.value = SessionState.CurfewEnforced(
                     reason = event.reason,
                     triggeredAt = event.timestamp,
@@ -132,6 +172,14 @@ public class TvPolicyEngine(
                             decision.requirePairingPin,
                         ),
                     )
+                    is LaunchDecision.RequireAdminPin -> record(
+                        TvEvent.AppPinUnlockDenied(
+                            event.timestamp,
+                            event.packageName,
+                            decision.lockSource,
+                            "admin_pin_required",
+                        ),
+                    )
                     is LaunchDecision.Deny -> record(
                         TvEvent.AppLaunchDenied(event.timestamp, event.packageName, decision.reason),
                     )
@@ -161,6 +209,9 @@ public class TvPolicyEngine(
             is TvEvent.AppLaunchDenied,
             is TvEvent.ProfileSwitchBlocked,
             is TvEvent.NetworkEgressBlocked,
+            is TvEvent.AppPinUnlockGranted,
+            is TvEvent.AppPinUnlockDenied,
+            is TvEvent.ChoreToggled,
             -> Unit
         }
     }

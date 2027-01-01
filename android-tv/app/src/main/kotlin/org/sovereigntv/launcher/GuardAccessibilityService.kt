@@ -101,6 +101,30 @@ class GuardAccessibilityService : AccessibilityService() {
                     onBackHome = ::returnToLauncher,
                 )
             }
+            is LaunchDecision.RequireAdminPin -> {
+                if (!app.adminPinStore.isConfigured()) {
+                    engine.dispatch(TvEvent.AppPinUnlockDenied(now, packageName, decision.lockSource, "admin_pin_unset"))
+                    overlayController.showBlockedOverlay(
+                        packageName = packageName,
+                        reason = "app_pin_lock_admin_pin_unset",
+                        onBackHome = ::returnToLauncher,
+                    )
+                } else {
+                    overlayController.showAdminPinPadOverlay(
+                        title = "App Locked (${decision.lockSource})",
+                        subtitle = "Enter Admin PIN to unlock $packageName for this session.",
+                        pinVerifier = { candidate -> app.adminPinStore.verify(candidate) },
+                        onUnlocked = {
+                            engine.unlockPackageForSession(packageName, Instant.now())
+                            overlayController.dismiss()
+                        },
+                        onCancel = {
+                            engine.dispatch(TvEvent.AppPinUnlockDenied(Instant.now(), packageName, decision.lockSource, "cancelled"))
+                            returnToLauncher()
+                        },
+                    )
+                }
+            }
             is LaunchDecision.Deny -> {
                 engine.dispatch(TvEvent.AppLaunchDenied(now, packageName, decision.reason))
                 overlayController.showBlockedOverlay(
