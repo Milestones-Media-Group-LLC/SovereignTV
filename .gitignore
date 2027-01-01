@@ -17,6 +17,7 @@ companion/ios/Pods/
 
 # Android / Gradle / secrets
 .gradle/
+**/.kotlin/
 **/build/
 local.properties
 *.apk

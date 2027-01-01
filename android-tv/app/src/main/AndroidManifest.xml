@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Zero-network default: INTERNET intentionally omitted until user enables self-hosted sync -->
+    <!-- LAN-only mTLS pairing listener (port 8766); zero outbound or cloud connections -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
@@ -50,6 +51,16 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/guard_accessibility_config" />
+        </service>
+
+        <!-- Local-only DNS telemetry egress sinkhole (zero cloud relay) -->
+        <service
+            android:name=".SovereignEgressVpnService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
         </service>
     </application>
 </manifest>

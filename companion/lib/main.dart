@@ -1,29 +1,28 @@
 import 'package:flutter/material.dart';
-import 'package:projected_m3/projected_m3.dart';
 
-import 'src/pairing_qr.dart';
+import 'src/audit_tab.dart';
+import 'src/companion_controller.dart';
+import 'src/guest_rules_tab.dart';
+import 'src/pair_tv_tab.dart';
+import 'src/paired_tv_store.dart';
+import 'src/qr_scanner_sheet.dart';
 
-void main() {
-  runApp(const SovereignCompanionApp());
-}
+export 'src/companion_controller.dart' show MtlsClientFactory;
+export 'src/guest_rules_tab.dart' show GuestPolicyMode;
 
-enum GuestPolicyMode { lockedProfile, castOnly, stateless, blocked }
-
-class _GuestAppEntry {
-  _GuestAppEntry({
-    required this.name,
-    required this.packageName,
-    required this.mode,
-  });
-
-  final String name;
-  final String packageName;
-  GuestPolicyMode mode;
-  final String lockedProfileLabel = 'Guest';
-}
+void main() => runApp(const SovereignCompanionApp());
 
 class SovereignCompanionApp extends StatelessWidget {
-  const SovereignCompanionApp({super.key});
+  const SovereignCompanionApp({
+    super.key,
+    this.store,
+    this.clientFactory,
+    this.qrCameraBuilder,
+  });
+
+  final PairedTvStore? store;
+  final MtlsClientFactory? clientFactory;
+  final QrCameraViewBuilder? qrCameraBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -37,13 +36,25 @@ class SovereignCompanionApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
-      home: const _CompanionHome(),
+      home: _CompanionHome(
+        controller: CompanionController(
+          store: store,
+          clientFactory: clientFactory,
+        ),
+        qrCameraBuilder: qrCameraBuilder,
+      ),
     );
   }
 }
 
 class _CompanionHome extends StatefulWidget {
-  const _CompanionHome();
+  const _CompanionHome({
+    required this.controller,
+    this.qrCameraBuilder,
+  });
+
+  final CompanionController controller;
+  final QrCameraViewBuilder? qrCameraBuilder;
 
   @override
   State<_CompanionHome> createState() => _CompanionHomeState();
@@ -51,209 +62,102 @@ class _CompanionHome extends StatefulWidget {
 
 class _CompanionHomeState extends State<_CompanionHome> {
   int _tabIndex = 0;
-  QrPairingPayload? _pairedTv;
-  String? _pairError;
-
-  final List<_GuestAppEntry> _guestApps = [
-    _GuestAppEntry(
-      name: 'Netflix',
-      packageName: 'com.netflix.ninja',
-      mode: GuestPolicyMode.lockedProfile,
-    ),
-    _GuestAppEntry(
-      name: 'YouTube',
-      packageName: 'com.google.android.youtube.tv',
-      mode: GuestPolicyMode.castOnly,
-    ),
-    _GuestAppEntry(
-      name: 'Live TV / HDMI',
-      packageName: 'org.sovereigntv.livetv',
-      mode: GuestPolicyMode.stateless,
-    ),
-    _GuestAppEntry(
-      name: 'Settings',
-      packageName: 'com.android.settings',
-      mode: GuestPolicyMode.blocked,
-    ),
-  ];
-
   final _qrController = TextEditingController();
+
+  CompanionController get _c => widget.controller;
 
   @override
   void dispose() {
     _qrController.dispose();
+    _c.dispose();
     super.dispose();
   }
 
-  void _handlePairInput() {
-    try {
-      final parsed = QrPairingPayload.parse(
-        _qrController.text,
-        now: DateTime.now().toUtc(),
-      );
-      setState(() {
-        _pairedTv = parsed;
-        _pairError = null;
-      });
-    } on FormatException catch (e) {
-      setState(() {
-        _pairError = e.message;
-      });
+  Future<void> _openQrScanner() async {
+    final scanned = await QrScannerSheet.show(
+      context,
+      cameraBuilder: widget.qrCameraBuilder,
+    );
+    if (scanned == null || !mounted) return;
+    _qrController.text = scanned;
+    await _pairFromField();
+  }
+
+  Future<void> _pairFromField() async {
+    final ok = await _c.pairWithQrUri(_qrController.text);
+    if (ok && mounted) {
+      _qrController.clear();
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final pages = [
-      _buildPairTab(),
-      _buildGuestRulesTab(),
-      _buildAuditTab(),
-    ];
+    return ListenableBuilder(
+      listenable: _c,
+      builder: (context, _) {
+        final pages = [
+          PairTvTab(
+            activeTv: _c.activeTv,
+            isPairing: _c.isPairing,
+            pairStatus: _c.pairStatus,
+            pairError: _c.pairError,
+            qrController: _qrController,
+            onScanQr: _openQrScanner,
+            onPairSubmitted: _pairFromField,
+            onCheckState: _c.fetchActiveTvState,
+            onUnpair: _c.unpairActiveTv,
+            isSavingPin: _c.isSavingPin,
+            pinStatus: _c.pinStatus,
+            pinError: _c.pinError,
+            onSubmitAdminPin: _c.setAdminPin,
+          ),
+          GuestRulesTab(
+            activeTv: _c.activeTv,
+            guestApps: _c.guestApps,
+            isSyncing: _c.isSyncingPolicy,
+            isLoadingApps: _c.isLoadingApps,
+            syncStatus: _c.policySyncStatus,
+            onSyncAll: _c.syncGuestPolicies,
+            onRefreshApps: _c.refreshInstalledApps,
+            onAppModeChanged: (app, mode) {
+              setState(() => app.mode = mode);
+              _c.syncGuestPolicies(singleApp: app);
+            },
+          ),
+          AuditTab(
+            activeTv: _c.activeTv,
+            events: _c.auditEvents,
+            isLoading: _c.isLoadingAudit,
+            statusMessage: _c.auditStatus,
+            errorMessage: _c.auditError,
+            onRefresh: _c.refreshAuditLedger,
+            onEraseConfirmed: _c.eraseAuditLedger,
+          ),
+        ];
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('SovereignTV')),
-      body: pages[_tabIndex],
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tabIndex,
-        onDestinationSelected: (i) => setState(() => _tabIndex = i),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.qr_code_scanner),
-            label: 'Pair TV',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.shield_outlined),
-            label: 'Guest Rules',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.receipt_long_outlined),
-            label: 'Audit',
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPairTab() {
-    return ListView(
-      padding: const EdgeInsets.all(20),
-      children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  _pairedTv == null
-                      ? 'Not Paired'
-                      : 'Ready to Pair (mTLS Pinned)',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  _pairedTv == null
-                      ? 'Scan the QR code shown on SovereignTV to pin its TLS certificate and request Allow on the TV.'
-                      : '${_pairedTv!.deviceName} (${_pairedTv!.host}:${_pairedTv!.tlsPort})\nFingerprint: ${_pairedTv!.tvCertFingerprintSha256.substring(0, 16)}…',
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 16),
-        TextField(
-          controller: _qrController,
-          decoration: InputDecoration(
-            labelText: 'Paste scanned sovereigntv://pair URI',
-            border: const OutlineInputBorder(),
-            errorText: _pairError,
-          ),
-          minLines: 1,
-          maxLines: 3,
-        ),
-        const SizedBox(height: 12),
-        M3Button.filled(
-          onPressed: _handlePairInput,
-          icon: const Icon(Icons.verified_user_outlined),
-          semanticLabel: 'Validate and pin TV certificate',
-          child: const Text('Validate & Pin TV'),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildGuestRulesTab() {
-    return ListView.separated(
-      padding: const EdgeInsets.all(16),
-      itemCount: _guestApps.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 12),
-      itemBuilder: (context, index) {
-        final app = _guestApps[index];
-        return Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(app.name, style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 4),
-                Text(
-                  switch (app.mode) {
-                    GuestPolicyMode.lockedProfile =>
-                      'Pinned to "${app.lockedProfileLabel}" profile (no history leak)',
-                    GuestPolicyMode.castOnly =>
-                      'Cast from guest phone only (TV app browsing blocked)',
-                    GuestPolicyMode.stateless =>
-                      'Local input with no account history',
-                    GuestPolicyMode.blocked => 'Hidden and blocked in Guest Mode',
-                  },
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 12),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: M3ButtonGroup<GuestPolicyMode>(
-                    items: const [
-                      M3ButtonGroupItem(
-                        value: GuestPolicyMode.lockedProfile,
-                        label: Text('Lock'),
-                      ),
-                      M3ButtonGroupItem(
-                        value: GuestPolicyMode.castOnly,
-                        label: Text('Cast'),
-                      ),
-                      M3ButtonGroupItem(
-                        value: GuestPolicyMode.stateless,
-                        label: Text('Local'),
-                      ),
-                      M3ButtonGroupItem(
-                        value: GuestPolicyMode.blocked,
-                        label: Text('Block'),
-                      ),
-                    ],
-                    selected: {app.mode},
-                    onSelectionChanged: (selection) {
-                      setState(() => app.mode = selection.first);
-                    },
-                  ),
-                ),
-              ],
-            ),
+        return Scaffold(
+          appBar: AppBar(title: const Text('SovereignTV')),
+          body: pages[_tabIndex],
+          bottomNavigationBar: NavigationBar(
+            selectedIndex: _tabIndex,
+            onDestinationSelected: (i) => setState(() => _tabIndex = i),
+            destinations: const [
+              NavigationDestination(
+                icon: Icon(Icons.qr_code_scanner),
+                label: 'Pair TV',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.shield_outlined),
+                label: 'Guest Rules',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.receipt_long_outlined),
+                label: 'Audit',
+              ),
+            ],
           ),
         );
       },
-    );
-  }
-
-  Widget _buildAuditTab() {
-    return const Center(
-      child: Padding(
-        padding: EdgeInsets.all(24),
-        child: Text(
-          'Local-only append-only audit ledger.\nPair with your TV to inspect, export, or erase events.',
-          textAlign: TextAlign.center,
-        ),
-      ),
     );
   }
 }

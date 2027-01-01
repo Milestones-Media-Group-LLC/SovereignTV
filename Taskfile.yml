@@ -1,0 +1,150 @@
+version: "3"
+
+vars:
+  DEVSTORAGE_GRADLE: /Volumes/DevStorage/toolchains/gradle-8.11.1/bin/gradle
+  DEVSTORAGE_GRADLE_CACHE: /Volumes/DevStorage/.cache/gradle
+  GRADLE_BIN:
+    sh: |
+      if [ -x "{{.DEVSTORAGE_GRADLE}}" ]; then
+        echo "{{.DEVSTORAGE_GRADLE}}"
+      else
+        command -v gradle || echo "gradle"
+      fi
+  GRADLE_USER_HOME:
+    sh: |
+      if [ -d "{{.DEVSTORAGE_GRADLE_CACHE}}" ]; then
+        echo "{{.DEVSTORAGE_GRADLE_CACHE}}"
+      else
+        echo "${GRADLE_USER_HOME:-$HOME/.gradle}"
+      fi
+  JAVA_HOME_RESOLVED:
+    sh: |
+      if [ -n "${JAVA_HOME:-}" ]; then
+        echo "$JAVA_HOME"
+      elif [ -d "/opt/homebrew/opt/openjdk@21" ]; then
+        echo "/opt/homebrew/opt/openjdk@21"
+      fi
+  ANDROID_HOME_RESOLVED:
+    sh: |
+      if [ -n "${ANDROID_HOME:-}" ]; then
+        echo "$ANDROID_HOME"
+      elif [ -d "$HOME/Library/Android/sdk" ]; then
+        echo "$HOME/Library/Android/sdk"
+      fi
+  AAPT2_OVERRIDE_FLAG:
+    sh: |
+      AAPT2="{{.ANDROID_HOME_RESOLVED}}/build-tools/35.0.1/aapt2"
+      if [ "$(uname -s)" = "Darwin" ] && [ -x "$AAPT2" ]; then
+        echo "-Pandroid.aapt2FromMavenOverride=$AAPT2"
+      fi
+  GRADLE_FLAGS: --no-daemon -Dkotlin.compiler.execution.strategy=in-process {{.AAPT2_OVERRIDE_FLAG}}
+  APK_DEBUG: android-tv/app/build/outputs/apk/debug/app-debug.apk
+
+env:
+  JAVA_HOME: "{{.JAVA_HOME_RESOLVED}}"
+  ANDROID_HOME: "{{.ANDROID_HOME_RESOLVED}}"
+  GRADLE_USER_HOME: "{{.GRADLE_USER_HOME}}"
+
+tasks:
+  default:
+    desc: List available SovereignTV tasks
+    cmds:
+      - task --list
+
+  verify:
+    desc: Run fast local verification (scripts, Dart core, Flutter companion)
+    deps: [scripts:check, core:test, companion:test]
+
+  verify:all:
+    desc: Run full monorepo verification including Kotlin TV tests and APK build
+    cmds:
+      - task: verify
+      - task: tv:test
+      - task: tv:build
+
+  scripts:check:
+    desc: Syntax-check all shell scripts
+    cmds:
+      - bash -n scripts/*.sh
+
+  proto:gen:
+    desc: Generate Protobuf bindings for Android TV and Flutter companion
+    cmds:
+      - ./scripts/gen-proto.sh
+
+  core:test:
+    desc: Analyze and test the Dart core policy prototype
+    dir: core
+    cmds:
+      - dart pub get
+      - dart analyze
+      - dart test
+
+  companion:test:
+    desc: Analyze and test the Flutter companion app (uses projected_m3)
+    dir: companion
+    cmds:
+      - flutter pub get
+      - flutter analyze --no-fatal-infos
+      - flutter test
+
+  companion:run:
+    desc: Run the Flutter companion app on a connected device/emulator
+    dir: companion
+    cmds:
+      - flutter run
+
+  tv:test:
+    desc: Run pure Kotlin policy engine unit tests (:core-policy:test)
+    dir: android-tv
+    cmds:
+      - "{{.GRADLE_BIN}} {{.GRADLE_FLAGS}} :core-policy:test"
+
+  tv:build:
+    desc: Build the Android TV debug APK (:app:assembleDebug)
+    dir: android-tv
+    cmds:
+      - "{{.GRADLE_BIN}} {{.GRADLE_FLAGS}} :app:assembleDebug"
+
+  tv:install:
+    desc: Install debug APK to TV over ADB (TV_HOST=<ip> [DISABLE_STOCK=1])
+    cmds:
+      - |
+        : "${TV_HOST:?Set TV_HOST=<tv-ip[:port]>}"
+        if [ "${DISABLE_STOCK:-0}" = "1" ]; then
+          TV_HOST="$TV_HOST" ./scripts/setup.sh "{{.APK_DEBUG}}" --disable-stock-home
+        else
+          TV_HOST="$TV_HOST" ./scripts/setup.sh "{{.APK_DEBUG}}"
+        fi
+
+  tv:check:
+    desc: Verify TV guard status after firmware updates (TV_HOST=<ip> [FIX=1])
+    cmds:
+      - |
+        : "${TV_HOST:?Set TV_HOST=<tv-ip[:port]>}"
+        if [ "${FIX:-0}" = "1" ]; then
+          TV_HOST="$TV_HOST" ./scripts/check.sh --fix
+        else
+          TV_HOST="$TV_HOST" ./scripts/check.sh
+        fi
+
+  tv:restore:
+    desc: Restore stock Google TV launcher (TV_HOST=<ip> [UNINSTALL=1])
+    cmds:
+      - |
+        : "${TV_HOST:?Set TV_HOST=<tv-ip[:port]>}"
+        if [ "${UNINSTALL:-0}" = "1" ]; then
+          TV_HOST="$TV_HOST" ./scripts/restore-stock.sh --uninstall
+        else
+          TV_HOST="$TV_HOST" ./scripts/restore-stock.sh
+        fi
+
+  images:build:
+    desc: Build reproducible Android TV and Flutter companion builder images
+    cmds:
+      - ./scripts/build-images.sh
+
+  images:push:
+    desc: Build and push builder images to GHCR
+    cmds:
+      - ./scripts/build-images.sh --push

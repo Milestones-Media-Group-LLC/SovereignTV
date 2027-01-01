@@ -5,21 +5,24 @@ import android.content.Intent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import org.sovereigntv.policy.LaunchDecision
+import org.sovereigntv.policy.ProfileSwitchDecision
+import org.sovereigntv.policy.ProfileSwitchGuard
 import org.sovereigntv.policy.TvEvent
 import java.time.Instant
 
 /**
  * Event-driven foreground gatekeeper running as an AccessibilityService.
  *
- * Follows the `tv-hero` & `family-home-tv` pattern:
- * - Reacts to `TYPE_WINDOW_STATE_CHANGED` only (minimal overhead on 1–2 GB TV boxes).
- * - Renders `CastOnly` pairing cards, `Blocked` notices, and `LockedProfile` badges
- *   immediately via [OverlayController] (`TYPE_ACCESSIBILITY_OVERLAY`) instead of delayed
- *   background `startActivity()` calls.
+ * - Reacts to `TYPE_WINDOW_STATE_CHANGED` and `TYPE_WINDOW_CONTENT_CHANGED` for locked-profile
+ *   profile-picker detection via [ProfileSwitchGuard].
+ * - Renders `CastOnly`, `Blocked`, `LockedProfile` banner, and D-Pad Admin PIN pad overlays
+ *   immediately via [OverlayController] (`TYPE_ACCESSIBILITY_OVERLAY`).
  */
 class GuardAccessibilityService : AccessibilityService() {
 
-    private val engine by lazy { (application as SovereignTvApp).engine }
+    private val app by lazy { application as SovereignTvApp }
+    private val engine by lazy { app.engine }
+    private val profileSwitchGuard by lazy { ProfileSwitchGuard(engine) }
     private lateinit var overlayController: OverlayController
 
     override fun onServiceConnected() {
@@ -29,13 +32,48 @@ class GuardAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val type = event?.eventType ?: return
+        if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            type != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        ) {
+            return
+        }
         val packageName = event.packageName?.toString() ?: return
 
         if (packageName == this.packageName) {
             overlayController.dismiss()
             return
         }
+
+        val cues = buildList {
+            event.text?.forEach { charSeq -> add(charSeq.toString()) }
+            event.contentDescription?.let { add(it.toString()) }
+        }
+        if (cues.isNotEmpty()) {
+            when (val switchDecision = profileSwitchGuard.evaluateWindowCues(packageName, cues)) {
+                is ProfileSwitchDecision.RequireAdminPin -> {
+                    if (!app.adminPinStore.isConfigured()) {
+                        overlayController.showBlockedOverlay(
+                            packageName = packageName,
+                            reason = "profile_switch_blocked_admin_pin_unset",
+                            onBackHome = ::returnToLauncher,
+                        )
+                    } else {
+                        overlayController.showAdminPinPadOverlay(
+                            title = "Profile Switch Blocked",
+                            subtitle = "Locked to \"${switchDecision.lockedProfileLabel}\" in Guest Mode. Enter Admin PIN to switch profiles.",
+                            pinVerifier = { candidate -> app.adminPinStore.verify(candidate) },
+                            onUnlocked = { overlayController.dismiss() },
+                            onCancel = ::returnToLauncher,
+                        )
+                    }
+                    return
+                }
+                ProfileSwitchDecision.Allowed -> Unit
+            }
+        }
+
+        if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
 
         val now = Instant.now()
         when (val decision = engine.evaluateAppLaunch(packageName)) {
