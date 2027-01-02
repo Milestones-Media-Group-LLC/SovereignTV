@@ -1,97 +1,19 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:crypto/crypto.dart';
-
 import 'audit_models.dart';
 import 'dashboard_models.dart';
 import 'mtls_models.dart';
+import 'mtls_pinning.dart';
 import 'paired_tv_store.dart';
 import 'pairing_qr.dart';
+import 'smart_home_models.dart';
 
 export 'audit_models.dart';
 export 'dashboard_models.dart';
 export 'mtls_models.dart';
-
-final RegExp _sha256HexPattern = RegExp(r'^[0-9a-f]{64}$');
-
-/// Computes the lowercase hex SHA-256 fingerprint of an X.509 certificate's DER bytes.
-String computeCertSha256Hex(List<int> derBytes) {
-  return sha256.convert(derBytes).toString().toLowerCase();
-}
-
-/// Constant-time comparison for equal-length ASCII/hex strings.
-bool constantTimeEquals(String a, String b) {
-  if (a.length != b.length) {
-    return false;
-  }
-  var diff = 0;
-  for (var i = 0; i < a.length; i++) {
-    diff |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
-  }
-  return diff == 0;
-}
-
-/// Verifies a server [X509Certificate] against a pinned SHA-256 hex digest.
-///
-/// Strictly rejects any mismatch (zero TOFU).
-bool verifyPinnedCertificate(
-  X509Certificate cert,
-  String expectedFingerprintSha256,
-) {
-  final normalizedExpected = expectedFingerprintSha256.trim().toLowerCase();
-  if (!_sha256HexPattern.hasMatch(normalizedExpected)) {
-    return false;
-  }
-  final der = cert.der;
-  if (der.isEmpty) {
-    return false;
-  }
-  final actual = computeCertSha256Hex(der);
-  return constantTimeEquals(actual, normalizedExpected);
-}
-
-/// Base exception for pinned mTLS companion transport errors.
-class MtlsClientException implements Exception {
-  const MtlsClientException(this.message, {this.statusCode, this.cause});
-
-  final String message;
-  final int? statusCode;
-  final Object? cause;
-
-  @override
-  String toString() => statusCode == null
-      ? 'MtlsClientException: $message'
-      : 'MtlsClientException($statusCode): $message';
-}
-
-/// Thrown when the TV's TLS certificate SHA-256 fingerprint does not match the pin.
-class MtlsPinMismatchException extends MtlsClientException {
-  const MtlsPinMismatchException({
-    required this.expectedFingerprint,
-    this.observedFingerprint,
-  }) : super(
-          'Server TLS certificate fingerprint does not match pinned QR value.',
-        );
-
-  final String expectedFingerprint;
-  final String? observedFingerprint;
-}
-
-/// Optional client mTLS identity and timeout configuration for [PinnedMtlsClient].
-class MtlsClientOptions {
-  const MtlsClientOptions({
-    this.clientCertificateChainBytes,
-    this.clientPrivateKeyBytes,
-    this.connectionTimeout = const Duration(seconds: 10),
-    this.requestTimeout = const Duration(seconds: 30),
-  });
-
-  final List<int>? clientCertificateChainBytes;
-  final List<int>? clientPrivateKeyBytes;
-  final Duration connectionTimeout;
-  final Duration requestTimeout;
-}
+export 'mtls_pinning.dart';
+export 'smart_home_models.dart';
 
 /// Strictly pinned mTLS HTTP client for talking to SovereignTV on the LAN.
 ///
@@ -111,7 +33,7 @@ class PinnedMtlsClient {
     if (tlsPort < 1 || tlsPort > 65535) {
       throw ArgumentError.value(tlsPort, 'tlsPort', 'Invalid TLS port.');
     }
-    if (!_sha256HexPattern.hasMatch(this.pinnedFingerprintSha256)) {
+    if (!sha256HexPattern.hasMatch(this.pinnedFingerprintSha256)) {
       throw ArgumentError.value(
         pinnedFingerprintSha256,
         'pinnedFingerprintSha256',
@@ -135,26 +57,24 @@ class PinnedMtlsClient {
   factory PinnedMtlsClient.fromQrPayload(
     QrPairingPayload payload, {
     MtlsClientOptions options = const MtlsClientOptions(),
-  }) {
-    return PinnedMtlsClient(
-      host: payload.host,
-      tlsPort: payload.tlsPort,
-      pinnedFingerprintSha256: payload.tvCertFingerprintSha256,
-      options: options,
-    );
-  }
+  }) =>
+      PinnedMtlsClient(
+        host: payload.host,
+        tlsPort: payload.tlsPort,
+        pinnedFingerprintSha256: payload.tvCertFingerprintSha256,
+        options: options,
+      );
 
   factory PinnedMtlsClient.fromPairedTv(
     PairedTv tv, {
     MtlsClientOptions options = const MtlsClientOptions(),
-  }) {
-    return PinnedMtlsClient(
-      host: tv.host,
-      tlsPort: tv.tlsPort,
-      pinnedFingerprintSha256: tv.tvCertFingerprintSha256,
-      options: options,
-    );
-  }
+  }) =>
+      PinnedMtlsClient(
+        host: tv.host,
+        tlsPort: tv.tlsPort,
+        pinnedFingerprintSha256: tv.tvCertFingerprintSha256,
+        options: options,
+      );
 
   final String host;
   final int tlsPort;
@@ -177,8 +97,6 @@ class PinnedMtlsClient {
   }
 
   /// Sends a `PairRequest` to `POST /v1/pair` over pinned mTLS.
-  ///
-  /// Rejects expired QR payloads before opening a socket.
   Future<PairResponsePayload> pair({
     required QrPairingPayload qrPayload,
     required String phoneDeviceId,
@@ -199,23 +117,20 @@ class PinnedMtlsClient {
         observedFingerprint: qrPayload.tvCertFingerprintSha256,
       );
     }
-
     final body = PairRequestPayload(
       pairingToken: qrPayload.pairingToken,
       phoneDeviceId: phoneDeviceId,
       phoneDisplayName: phoneDisplayName,
       phoneCertFingerprintSha256: phoneCertFingerprintSha256.trim().toLowerCase(),
     ).toJson();
-
-    final json = await _sendJson('POST', '/v1/pair', body: body);
-    return PairResponsePayload.fromJson(json);
+    return PairResponsePayload.fromJson(
+      await _sendJson('POST', '/v1/pair', body: body),
+    );
   }
 
-  /// Fetches the current TV session & policy state from `GET /v1/state`.
   Future<TvStateSnapshot> fetchState() async =>
       TvStateSnapshot.fromJson(await _sendJson('GET', '/v1/state'));
 
-  /// Pushes a Guest Mode per-app policy update to `POST /v1/policy`.
   Future<PolicyUpdateResponse> updateGuestPolicy(
     GuestAppPolicyUpdate policy,
   ) async =>
@@ -223,7 +138,6 @@ class PinnedMtlsClient {
         await _sendJson('POST', '/v1/policy', body: policy.toJson()),
       );
 
-  /// Fetches recent local audit events from `GET /v1/audit?limit=...`.
   Future<AuditLedgerResponse> fetchAuditLedger({int limit = 100}) async {
     if (limit < 1) throw ArgumentError.value(limit, 'limit', 'Must be >= 1.');
     return AuditLedgerResponse.fromJson(
@@ -231,13 +145,11 @@ class PinnedMtlsClient {
     );
   }
 
-  /// Erases the TV's local audit ledger (`POST /v1/audit/erase`).
   Future<AuditEraseResponse> eraseAuditLedger() async =>
       AuditEraseResponse.fromJson(
         await _sendJson('POST', '/v1/audit/erase', body: const {}),
       );
 
-  /// Configures or rotates the TV's Admin PIN (`POST /v1/admin/pin`).
   Future<AdminPinResponse> setAdminPin({
     required String newPin,
     String? currentPin,
@@ -250,23 +162,17 @@ class PinnedMtlsClient {
       if (currentPin != null && currentPin.isNotEmpty)
         'current_pin': currentPin,
     };
-    final json = await _sendJson('POST', '/v1/admin/pin', body: payload);
-    return AdminPinResponse.fromJson(json);
+    return AdminPinResponse.fromJson(
+      await _sendJson('POST', '/v1/admin/pin', body: payload),
+    );
   }
 
-  /// Fetches the TV's installed Leanback apps and guest modes (`GET /v1/apps`).
-  Future<InstalledAppsResponse> fetchInstalledApps() async {
-    final json = await _sendJson('GET', '/v1/apps');
-    return InstalledAppsResponse.fromJson(json);
-  }
+  Future<InstalledAppsResponse> fetchInstalledApps() async =>
+      InstalledAppsResponse.fromJson(await _sendJson('GET', '/v1/apps'));
 
-  /// Fetches the TV's Skylight-style family dashboard (`GET /v1/dashboard`).
-  Future<FamilyDashboardSnapshot> fetchDashboard() async {
-    final json = await _sendJson('GET', '/v1/dashboard');
-    return FamilyDashboardSnapshot.fromJson(json);
-  }
+  Future<FamilyDashboardSnapshot> fetchDashboard() async =>
+      FamilyDashboardSnapshot.fromJson(await _sendJson('GET', '/v1/dashboard'));
 
-  /// Saves family calendar events, chores, and optional RFC-5545 `.ics` text (`POST /v1/dashboard`).
   Future<FamilyDashboardSnapshot> saveDashboard({
     List<FamilyCalendarEvent>? events,
     List<FamilyChore>? chores,
@@ -279,42 +185,66 @@ class PinnedMtlsClient {
         'chores': chores.map((c) => c.toJson()).toList(growable: false),
       if (icsText != null && icsText.trim().isNotEmpty) 'ics_text': icsText,
     };
-    final json = await _sendJson('POST', '/v1/dashboard', body: payload);
-    return FamilyDashboardSnapshot.fromJson(json);
+    return FamilyDashboardSnapshot.fromJson(
+      await _sendJson('POST', '/v1/dashboard', body: payload),
+    );
   }
 
   Future<ChoreToggleResult> toggleChore(
     String choreId, {
     bool? completed,
-  }) async {
-    final json = await _sendJson(
-      'POST',
-      '/v1/dashboard/chore/toggle',
-      body: {'chore_id': choreId, 'completed': ?completed},
-    );
-    return ChoreToggleResult.fromJson(json);
-  }
+  }) async =>
+      ChoreToggleResult.fromJson(
+        await _sendJson(
+          'POST',
+          '/v1/dashboard/chore/toggle',
+          body: {'chore_id': choreId, 'completed': ?completed},
+        ),
+      );
 
-  /// Toggles the over-any-app Skylight dashboard overlay (`POST /v1/dashboard/overlay`).
   Future<DashboardOverlayResult> setDashboardOverlay({
     required bool visible,
-  }) async {
-    final json = await _sendJson(
-      'POST',
-      '/v1/dashboard/overlay',
-      body: {'visible': visible},
-    );
-    return DashboardOverlayResult.fromJson(json);
-  }
+  }) async =>
+      DashboardOverlayResult.fromJson(
+        await _sendJson('POST', '/v1/dashboard/overlay', body: {'visible': visible}),
+      );
 
-  /// Fetches per-app and app-group Admin PIN / chore lock rules (`GET /v1/locks`).
   Future<AppLocksConfig> fetchAppLocks() async =>
       AppLocksConfig.fromJson(await _sendJson('GET', '/v1/locks'));
 
-  /// Saves per-app and app-group Admin PIN / chore lock rules (`POST /v1/locks`).
   Future<AppLocksConfig> saveAppLocks(AppLocksConfig config) async =>
       AppLocksConfig.fromJson(
         await _sendJson('POST', '/v1/locks', body: config.toJson()),
+      );
+
+  /// Fetches safe LAN Home Assistant bridge config (`GET /v1/smarthome/config`).
+  Future<SmartHomeConfig> fetchSmartHomeConfig() async =>
+      SmartHomeConfig.fromJson(await _sendJson('GET', '/v1/smarthome/config'));
+
+  /// Saves LAN Home Assistant bridge config (`POST /v1/smarthome/config`).
+  Future<SmartHomeConfig> saveSmartHomeConfig(
+    SmartHomeConfig config, {
+    String? accessToken,
+  }) async =>
+      SmartHomeConfig.fromJson(
+        await _sendJson(
+          'POST',
+          '/v1/smarthome/config',
+          body: config.toSaveJson(accessToken: accessToken),
+        ),
+      );
+
+  /// Sends a voice command (`POST /v1/voice/command`).
+  Future<VoiceCommandResult> sendVoiceCommand(
+    String command, {
+    String? arg,
+  }) async =>
+      VoiceCommandResult.fromJson(
+        await _sendJson(
+          'POST',
+          '/v1/voice/command',
+          body: {'command': command, 'arg': ?arg},
+        ),
       );
 
   Future<Map<String, dynamic>> _decodeResponse(
