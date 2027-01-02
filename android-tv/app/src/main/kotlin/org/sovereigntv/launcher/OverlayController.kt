@@ -13,7 +13,10 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.sovereigntv.policy.CastProtocol
+import org.sovereigntv.policy.FamilyChore
+import org.sovereigntv.policy.FamilyDashboardSnapshot
 import org.sovereigntv.policy.PinLockoutPolicy
+import org.sovereigntv.policy.ThermostatState
 
 /**
  * Draws instant system-level enforcement overlays via `TYPE_ACCESSIBILITY_OVERLAY`.
@@ -89,37 +92,71 @@ class OverlayController(
         show(root, focusable = true)
     }
 
-    /** Compact top-right badge reminding guests which profile is pinned. */
-    fun showLockedProfileBanner(profileLabel: String) {
-        val pill = TextView(context).apply {
-            text = "Guest Profile Locked: $profileLabel"
-            setTextColor(Color.WHITE)
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(28, 14, 28, 14)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#CC111827"))
-                cornerRadius = 999f
-                setStroke(2, Color.parseColor("#60A5FA"))
-            }
-        }
+    /** Floats the Skylight Family Dashboard over any foreground app (Music Mode). */
+    fun showDashboardOverlay(
+        snapshot: FamilyDashboardSnapshot,
+        onToggleChore: (FamilyChore) -> Unit,
+        onClose: () -> Unit,
+        thermostatState: ThermostatState? = null,
+        onAdjustThermostat: ((Double) -> Unit)? = null,
+    ) = show(
+        DashboardOverlayView.buildMusicModeOverlay(context, snapshot, onToggleChore, onClose, thermostatState, onAdjustThermostat),
+        focusable = true,
+    )
+
+    /** Displays a compact top-right Camera PiP card that auto-dismisses after [autoDismissMs]. */
+    fun showCameraPipOverlay(entityId: String, jpegBytes: ByteArray?, autoDismissMs: Long = 30_000L) {
+        val pip = SmartHomeOverlayView.buildCameraPipOverlay(context, entityId, jpegBytes, ::dismiss)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.END
-            x = 32
-            y = 28
-        }
+        ).apply { gravity = Gravity.TOP or Gravity.END; x = 32; y = 32 }
         dismiss()
         try {
-            windowManager.addView(pill, params)
-            activeOverlay = pill
+            windowManager.addView(pip, params)
+            activeOverlay = pip
+            pip.postDelayed({ if (activeOverlay === pip) dismiss() }, autoDismissMs)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Unable to attach Camera PiP overlay", e)
+        }
+    }
+
+    /** Displays the chore-gated access overlay with D-Pad check-off and Admin PIN override. */
+    fun showFinishChoresOverlay(
+        packageName: String,
+        assignee: String,
+        remainingChores: List<FamilyChore>,
+        onToggleChore: (FamilyChore) -> Unit,
+        onAdminOverride: () -> Unit,
+        onBackHome: () -> Unit,
+    ) = show(
+        DashboardOverlayView.buildFinishChoresOverlay(
+            context, packageName, assignee, remainingChores, onToggleChore, onAdminOverride, onBackHome,
+        ),
+        focusable = true,
+    )
+
+    /** Compact top-right badge reminding guests which profile is pinned. */
+    fun showLockedProfileBanner(profileLabel: String) {
+        val pill = TextView(context).apply {
+            text = "Guest Profile Locked: $profileLabel"; setTextColor(Color.WHITE); textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD; setPadding(28, 14, 28, 14)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#CC111827")); cornerRadius = 999f; setStroke(2, Color.parseColor("#60A5FA"))
+            }
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply { gravity = Gravity.TOP or Gravity.END; x = 32; y = 28 }
+        dismiss()
+        try {
+            windowManager.addView(pill, params); activeOverlay = pill
         } catch (e: RuntimeException) {
             Log.w(TAG, "Unable to attach locked profile banner", e)
         }
@@ -295,51 +332,27 @@ class OverlayController(
         onPrimary: () -> Unit,
     ): View {
         val container = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#E60B0E14"))
-            setPadding(96, 64, 96, 64)
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#E60B0E14")); setPadding(96, 64, 96, 64)
         }
         val card = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(64, 56, 64, 56)
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(64, 56, 64, 56)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#FF141923"))
-                cornerRadius = 32f
-                setStroke(3, accentColor)
+                setColor(Color.parseColor("#FF141923")); cornerRadius = 32f; setStroke(3, accentColor)
             }
         }
         val titleView = TextView(context).apply {
-            text = title
-            setTextColor(Color.WHITE)
-            textSize = 28f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
+            text = title; setTextColor(Color.WHITE); textSize = 28f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
         }
         val subtitleView = TextView(context).apply {
-            text = subtitle
-            setTextColor(Color.parseColor("#FFB8C0CC"))
-            textSize = 18f
-            gravity = Gravity.CENTER
-            setPadding(0, 24, 0, 36)
+            text = subtitle; setTextColor(Color.parseColor("#FFB8C0CC")); textSize = 18f; gravity = Gravity.CENTER; setPadding(0, 24, 0, 36)
         }
         val button = Button(context).apply {
-            text = primaryLabel
-            setTextColor(Color.WHITE)
-            textSize = 16f
-            isFocusable = true
-            isFocusableInTouchMode = true
-            background = GradientDrawable().apply {
-                setColor(accentColor)
-                cornerRadius = 999f
-            }
-            setPadding(48, 20, 48, 20)
-            setOnClickListener { onPrimary() }
+            text = primaryLabel; setTextColor(Color.WHITE); textSize = 16f; isFocusable = true; isFocusableInTouchMode = true
+            background = GradientDrawable().apply { setColor(accentColor); cornerRadius = 999f }
+            setPadding(48, 20, 48, 20); setOnClickListener { onPrimary() }
         }
-        card.addView(titleView)
-        card.addView(subtitleView)
-        card.addView(button)
+        card.addView(titleView); card.addView(subtitleView); card.addView(button)
         container.addView(card)
         button.post { button.requestFocus() }
         return container

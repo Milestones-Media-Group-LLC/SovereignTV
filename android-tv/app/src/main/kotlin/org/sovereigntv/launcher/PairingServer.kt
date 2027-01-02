@@ -14,6 +14,7 @@ import org.json.JSONException
 import org.json.JSONObject
 import org.sovereigntv.policy.AdminPinStore
 import org.sovereigntv.policy.AuditLedgerStore
+import org.sovereigntv.policy.FamilyDashboardStore
 import org.sovereigntv.policy.PairRequest
 import org.sovereigntv.policy.PairResponse
 import org.sovereigntv.policy.PairSubmissionResult
@@ -22,7 +23,10 @@ import org.sovereigntv.policy.PairingState
 import org.sovereigntv.policy.PinUpdateResult
 import org.sovereigntv.policy.QrPairingOffer
 import org.sovereigntv.policy.SessionState
+import org.sovereigntv.policy.SmartHomeConfigStore
+import org.sovereigntv.policy.TvEvent
 import org.sovereigntv.policy.TvPolicyEngine
+import org.sovereigntv.policy.VoiceCommandResult
 import java.io.BufferedInputStream
 import java.io.IOException
 import java.net.SocketException
@@ -48,7 +52,11 @@ class PairingServer(
     private val engine: TvPolicyEngine,
     private val auditStore: AuditLedgerStore,
     private val adminPinStore: AdminPinStore,
+    private val dashboardStore: FamilyDashboardStore,
+    private val smartHomeStore: SmartHomeConfigStore,
     private val installedAppsProvider: () -> List<InstalledTvApp>,
+    private val onSetDashboardOverlay: (Boolean) -> Boolean = { it },
+    private val onVoiceCommand: (String, String?) -> VoiceCommandResult = { cmd, _ -> VoiceCommandResult(false, cmd, "unconfigured") },
     private val port: Int = QrPairingOffer.DEFAULT_TLS_PORT,
     private val approvalTimeoutMs: Long = DEFAULT_APPROVAL_TIMEOUT_MS,
     private val onApprovalRequired: suspend (PairRequest) -> PairResponse,
@@ -148,6 +156,15 @@ class PairingServer(
             request.method == "POST" && path == "/v1/audit/erase" -> handleEraseAudit(peerFp)
             request.method == "POST" && path == "/v1/admin/pin" -> handleSetAdminPin(request.body, peerFp)
             request.method == "GET" && path == "/v1/apps" -> handleGetApps(peerFp)
+            request.method == "GET" && path == "/v1/dashboard" -> handleGetDashboard(peerFp)
+            request.method == "POST" && path == "/v1/dashboard" -> handlePostDashboard(request.body, peerFp)
+            request.method == "POST" && path == "/v1/dashboard/chore/toggle" -> handleToggleChore(request.body, peerFp)
+            request.method == "POST" && path == "/v1/dashboard/overlay" -> handleDashboardOverlay(request.body, peerFp)
+            request.method == "GET" && path == "/v1/locks" -> handleGetLocks(peerFp)
+            request.method == "POST" && path == "/v1/locks" -> handlePostLocks(request.body, peerFp)
+            request.method == "GET" && path == "/v1/smarthome/config" -> handleGetSmartHome(peerFp)
+            request.method == "POST" && path == "/v1/smarthome/config" -> handlePostSmartHome(request.body, peerFp)
+            request.method == "POST" && path == "/v1/voice/command" -> handleVoiceCommand(request.body, peerFp)
             else -> HttpResponse(404, JSONObject().put("error", "not_found"))
         }
     }
@@ -182,23 +199,15 @@ class PairingServer(
 
     private fun handleGetState(peerFp: String?): HttpResponse {
         if (!isApprovedPeer(peerFp)) return untrustedClientResponse()
-
         val json = when (val state = engine.state.value) {
             SessionState.Locked -> JSONObject().put("state", "locked")
-            is SessionState.HouseholdActive -> JSONObject()
-                .put("state", "household_active")
-                .put("profile_id", state.profile.id)
-                .put("profile_name", state.profile.displayName)
+            is SessionState.HouseholdActive -> JSONObject().put("state", "household_active")
+                .put("profile_id", state.profile.id).put("profile_name", state.profile.displayName)
                 .put("minutes_used_today", state.minutesUsedToday)
-            is SessionState.GuestActive -> JSONObject()
-                .put("state", "guest_active")
-                .put("session_id", state.sessionId)
-                .put("started_at_epoch_ms", state.startedAt.toEpochMilli())
-            is SessionState.CurfewEnforced -> JSONObject()
-                .put("state", "curfew_enforced")
-                .put("reason", state.reason)
-            is SessionState.Maintenance -> JSONObject()
-                .put("state", "maintenance")
+            is SessionState.GuestActive -> JSONObject().put("state", "guest_active")
+                .put("session_id", state.sessionId).put("started_at_epoch_ms", state.startedAt.toEpochMilli())
+            is SessionState.CurfewEnforced -> JSONObject().put("state", "curfew_enforced").put("reason", state.reason)
+            is SessionState.Maintenance -> JSONObject().put("state", "maintenance")
                 .put("entered_at_epoch_ms", state.enteredAt.toEpochMilli())
         }
         return HttpResponse(200, json)
@@ -206,15 +215,12 @@ class PairingServer(
 
     private fun handleUpdatePolicy(rawBody: String, peerFp: String?): HttpResponse {
         if (!isApprovedPeer(peerFp)) return untrustedClientResponse()
-
-        val json = parseJsonOrNull(rawBody)
-            ?: return HttpResponse(400, JSONObject().put("error", "invalid_json"))
+        val json = parseJsonOrNull(rawBody) ?: return HttpResponse(400, JSONObject().put("error", "invalid_json"))
         val packageName = json.optString("package_name", "").trim()
         val mode = json.optString("mode", "").trim()
         if (packageName.isEmpty() || mode !in ALLOWED_POLICY_MODES) {
             return HttpResponse(400, JSONObject().put("error", "invalid_policy_request"))
         }
-
         val updated = onPolicyUpdate(packageName, mode, json)
         return if (updated) {
             HttpResponse(200, JSONObject().put("updated", true).put("package_name", packageName).put("mode", mode))
@@ -278,6 +284,80 @@ class PairingServer(
             )
         }
         return HttpResponse(200, JSONObject().put("apps", appsArray))
+    }
+
+    private fun handleGetDashboard(peerFp: String?): HttpResponse {
+        if (!isApprovedPeer(peerFp)) return untrustedClientResponse()
+        return HttpResponse(200, JSONObject(dashboardStore.exportJson()))
+    }
+
+    private fun handlePostDashboard(rawBody: String, peerFp: String?): HttpResponse {
+        if (!isApprovedPeer(peerFp)) return untrustedClientResponse()
+        val json = parseJsonOrNull(rawBody) ?: return HttpResponse(400, JSONObject().put("error", "invalid_json"))
+        val events = json.optJSONArray("events")?.let(HttpWireCodec::parseCalendarEvents)
+        val chores = json.optJSONArray("chores")?.let(HttpWireCodec::parseChores)
+        val icsText = json.optString("ics_text", "").takeIf { it.isNotBlank() }
+        dashboardStore.save(events = events, chores = chores, icsText = icsText)
+        return HttpResponse(200, JSONObject(dashboardStore.exportJson(includeUpdatedFlag = true)))
+    }
+
+    private fun handleToggleChore(rawBody: String, peerFp: String?): HttpResponse {
+        if (!isApprovedPeer(peerFp)) return untrustedClientResponse()
+        val json = parseJsonOrNull(rawBody) ?: return HttpResponse(400, JSONObject().put("error", "invalid_json"))
+        val choreId = json.optString("chore_id", "").trim()
+        if (choreId.isEmpty()) return HttpResponse(400, JSONObject().put("error", "missing_chore_id"))
+        val explicit = if (json.has("completed")) json.optBoolean("completed") else null
+        val updated = dashboardStore.toggleChore(choreId, explicit)
+            ?: return HttpResponse(404, JSONObject().put("error", "chore_not_found"))
+        engine.dispatch(TvEvent.ChoreToggled(Instant.now(), updated.id, updated.completed))
+        return HttpResponse(
+            200,
+            JSONObject().put("chore_id", updated.id).put("completed", updated.completed).put("updated", true),
+        )
+    }
+
+    private fun handleDashboardOverlay(rawBody: String, peerFp: String?): HttpResponse {
+        if (!isApprovedPeer(peerFp)) return untrustedClientResponse()
+        val json = parseJsonOrNull(rawBody) ?: return HttpResponse(400, JSONObject().put("error", "invalid_json"))
+        if (!json.has("visible")) return HttpResponse(400, JSONObject().put("error", "missing_visible"))
+        val actual = onSetDashboardOverlay(json.optBoolean("visible", false))
+        return HttpResponse(200, JSONObject().put("visible", actual))
+    }
+
+    private fun handleGetLocks(peerFp: String?): HttpResponse {
+        if (!isApprovedPeer(peerFp)) return untrustedClientResponse()
+        return HttpResponse(200, HttpWireCodec.serializeLocks(engine.config, includeUpdated = false))
+    }
+
+    private fun handlePostLocks(rawBody: String, peerFp: String?): HttpResponse {
+        if (!isApprovedPeer(peerFp)) return untrustedClientResponse()
+        val json = parseJsonOrNull(rawBody) ?: return HttpResponse(400, JSONObject().put("error", "invalid_json"))
+        val lockedPkgs = HttpWireCodec.parseStringSet(json.optJSONArray("locked_packages"))
+        val chorePkgs = HttpWireCodec.parseStringSet(json.optJSONArray("chore_gated_packages"))
+        val groups = HttpWireCodec.parseAppGroups(json.optJSONArray("app_groups"))
+        val choreProfiles = HttpWireCodec.parseChoreGateProfiles(json.optJSONArray("chore_gate_profiles"))
+        engine.updateAppLocks(lockedPkgs, groups, chorePkgs, choreProfiles)
+        return HttpResponse(200, HttpWireCodec.serializeLocks(engine.config, includeUpdated = true))
+    }
+
+    private fun handleGetSmartHome(peerFp: String?): HttpResponse {
+        if (!isApprovedPeer(peerFp)) return untrustedClientResponse()
+        return HttpResponse(200, JSONObject(smartHomeStore.exportSafeJson()))
+    }
+
+    private fun handlePostSmartHome(rawBody: String, peerFp: String?): HttpResponse {
+        if (!isApprovedPeer(peerFp)) return untrustedClientResponse()
+        val json = parseJsonOrNull(rawBody) ?: return HttpResponse(400, JSONObject().put("error", "invalid_json"))
+        return HttpWireCodec.handleSaveSmartHomeConfig(json, smartHomeStore)
+    }
+
+    private fun handleVoiceCommand(rawBody: String, peerFp: String?): HttpResponse {
+        if (!isApprovedPeer(peerFp)) return untrustedClientResponse()
+        val json = parseJsonOrNull(rawBody) ?: return HttpResponse(400, JSONObject().put("error", "invalid_json"))
+        val cmd = json.optString("command", "").trim()
+        if (cmd.isEmpty()) return HttpResponse(400, JSONObject().put("error", "missing_command"))
+        val arg = if (json.isNull("arg")) null else json.optString("arg", "").takeIf(String::isNotBlank)
+        return HttpResponse(200, HttpWireCodec.serializeVoiceResult(onVoiceCommand(cmd, arg)))
     }
 
     private fun isApprovedPeer(peerFp: String?): Boolean =

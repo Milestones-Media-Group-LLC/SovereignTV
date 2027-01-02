@@ -47,6 +47,8 @@ public data class HouseholdProfile(
     val tier: ProfileTier,
     val dailyMinutesLimit: Int? = null,
     val allowedPackages: Set<String>? = null,
+    val requireChoresComplete: Boolean = false,
+    val choreAssignee: String? = null,
 )
 
 /**
@@ -76,6 +78,23 @@ public sealed interface SessionState {
     ) : SessionState
 }
 
+/** Named group of apps sharing a single Admin PIN and/or chore-gate lock toggle. */
+public data class AppGroup(
+    val id: String,
+    val name: String,
+    val packages: Set<String>,
+    val requirePin: Boolean = true,
+    val requireChoresComplete: Boolean = false,
+    val choreAssignee: String? = null,
+)
+
+/** Per-profile chore-gate rule blocking app launches until the assigned child's chores are done. */
+public data class ChoreGateProfileRule(
+    val profileId: String,
+    val assignee: String,
+    val requireChoresComplete: Boolean = true,
+)
+
 /**
  * Local-only policy configuration owned exclusively by the household.
  */
@@ -84,9 +103,36 @@ public data class PolicyConfig(
     val defaultGuestPolicy: GuestAppPolicy = GuestAppPolicy.Blocked,
     val householdProfiles: Map<String, HouseholdProfile> = emptyMap(),
     val telemetryAllowed: Boolean = false,
+    val lockedPackages: Set<String> = emptySet(),
+    val appGroups: List<AppGroup> = emptyList(),
+    val choreGatedPackages: Set<String> = emptySet(),
+    val choreGateProfiles: List<ChoreGateProfileRule> = emptyList(),
 ) {
     public fun policyForGuest(packageName: String): GuestAppPolicy =
         guestAppPolicies[packageName] ?: defaultGuestPolicy
+
+    /** Returns `"app"` or `"group:<name>"` when [packageName] requires an Admin PIN, else `null`. */
+    public fun pinLockSourceFor(packageName: String): String? {
+        if (packageName in lockedPackages) return "app"
+        val group = appGroups.firstOrNull { it.requirePin && packageName in it.packages }
+        return group?.let { "group:${it.name}" }
+    }
+
+    /** Returns the chore assignee name if [packageName] or [activeProfile] is chore-gated, else `null`. */
+    public fun choreGateAssigneeFor(packageName: String, activeProfile: HouseholdProfile?): String? {
+        if (activeProfile != null) {
+            val rule = choreGateProfiles.firstOrNull { it.profileId == activeProfile.id && it.requireChoresComplete }
+            if (rule != null) return rule.assignee.ifBlank { activeProfile.displayName }
+            if (activeProfile.requireChoresComplete) {
+                return activeProfile.choreAssignee?.takeIf(String::isNotBlank) ?: activeProfile.displayName
+            }
+        }
+        val fallbackAssignee = activeProfile?.choreAssignee?.takeIf(String::isNotBlank)
+            ?: activeProfile?.displayName ?: "Family"
+        if (packageName in choreGatedPackages) return fallbackAssignee
+        val group = appGroups.firstOrNull { it.requireChoresComplete && packageName in it.packages }
+        return group?.let { it.choreAssignee?.takeIf(String::isNotBlank) ?: fallbackAssignee }
+    }
 }
 
 /** Result returned by the launch gatekeeper for any app window change or launch request. */
@@ -104,6 +150,17 @@ public sealed interface LaunchDecision {
         val packageName: String,
         val protocols: Set<CastProtocol>,
         val requirePairingPin: Boolean,
+    ) : LaunchDecision
+
+    public data class RequireAdminPin(
+        val packageName: String,
+        val lockSource: String,
+    ) : LaunchDecision
+
+    public data class RequireChoresComplete(
+        val packageName: String,
+        val assignee: String,
+        val remainingChores: List<FamilyChore>,
     ) : LaunchDecision
 
     public data class Deny(
