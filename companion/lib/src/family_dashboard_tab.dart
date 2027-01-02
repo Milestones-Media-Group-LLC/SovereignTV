@@ -30,6 +30,7 @@ class FamilyDashboardTab extends StatelessWidget {
     required this.onDeleteChore,
     this.isOverlayVisible = false,
     this.onToggleOverlay,
+    this.smartHomeSection,
   });
 
   final PairedTv? activeTv;
@@ -41,6 +42,7 @@ class FamilyDashboardTab extends StatelessWidget {
   final VoidCallback onRefresh;
   final VoidCallback onSync;
   final ValueChanged<bool>? onToggleOverlay;
+  final Widget? smartHomeSection;
   final void Function(String title, String member) onAddEvent;
   final void Function(String eventId) onDeleteEvent;
   final void Function(String icsText) onImportIcs;
@@ -315,6 +317,10 @@ class FamilyDashboardTab extends StatelessWidget {
         ..._buildScheduleSection(context),
         const SizedBox(height: 16),
         ..._buildChoresSection(context),
+        if (smartHomeSection != null) ...[
+          const SizedBox(height: 16),
+          smartHomeSection!,
+        ],
       ],
     );
   }

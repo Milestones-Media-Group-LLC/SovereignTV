@@ -10,6 +10,8 @@ import 'src/mtls_client.dart';
 import 'src/pair_tv_tab.dart';
 import 'src/paired_tv_store.dart';
 import 'src/qr_scanner_sheet.dart';
+import 'src/smart_home_card.dart';
+import 'src/smart_home_controller.dart';
 
 export 'src/companion_controller.dart' show MtlsClientFactory;
 export 'src/guest_rules_tab.dart' show GuestPolicyMode;
@@ -51,6 +53,10 @@ class SovereignCompanionApp extends StatelessWidget {
           store: resolvedStore,
           clientFactory: resolvedFactory,
         ),
+        smartHomeController: SmartHomeController(
+          store: resolvedStore,
+          clientFactory: resolvedFactory,
+        ),
         qrCameraBuilder: qrCameraBuilder,
       ),
     );
@@ -61,11 +67,13 @@ class _CompanionHome extends StatefulWidget {
   const _CompanionHome({
     required this.controller,
     required this.dashboardController,
+    required this.smartHomeController,
     this.qrCameraBuilder,
   });
 
   final CompanionController controller;
   final DashboardLocksController dashboardController;
+  final SmartHomeController smartHomeController;
   final QrCameraViewBuilder? qrCameraBuilder;
 
   @override
@@ -78,12 +86,14 @@ class _CompanionHomeState extends State<_CompanionHome> {
 
   CompanionController get _c => widget.controller;
   DashboardLocksController get _d => widget.dashboardController;
+  SmartHomeController get _s => widget.smartHomeController;
 
   @override
   void dispose() {
     _qrController.dispose();
     _c.dispose();
     _d.dispose();
+    _s.dispose();
     super.dispose();
   }
 
@@ -163,6 +173,16 @@ class _CompanionHomeState extends State<_CompanionHome> {
         onAddChore: _d.addChore,
         onToggleChore: _d.toggleChore,
         onDeleteChore: _d.deleteChore,
+        smartHomeSection: SmartHomeCard(
+          activeTv: _c.activeTv,
+          config: _s.config,
+          isBusy: _s.isBusy,
+          statusMessage: _s.statusMessage,
+          errorMessage: _s.errorMessage,
+          onRefresh: _s.refreshConfig,
+          onSaveConfig: (cfg, tok) => _s.saveConfig(cfg, accessToken: tok),
+          onVoiceCommand: _s.sendVoiceCommand,
+        ),
       );
 
   Widget _buildAuditPage() => AuditTab(
@@ -178,7 +198,7 @@ class _CompanionHomeState extends State<_CompanionHome> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([_c, _d]),
+      listenable: Listenable.merge([_c, _d, _s]),
       builder: (context, _) {
         final pages = [
           _buildPairPage(),
