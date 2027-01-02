@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android's network_security_config does not support RFC-1918 CIDR ranges (e.g., 192.168.0.0/16)
+  for local Home Assistant HTTP bridges on port 8123. Cleartext is therefore enabled here while
+  LanUrlValidator strictly enforces private LAN / RFC-1918 / .local hosts at the Kotlin layer
+  before any socket opens (zero public cleartext egress).
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

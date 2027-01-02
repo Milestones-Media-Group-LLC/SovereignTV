@@ -6,7 +6,6 @@ import 'src/companion_controller.dart';
 import 'src/dashboard_locks_controller.dart';
 import 'src/family_dashboard_tab.dart';
 import 'src/guest_rules_tab.dart';
-import 'src/mtls_client.dart';
 import 'src/pair_tv_tab.dart';
 import 'src/paired_tv_store.dart';
 import 'src/qr_scanner_sheet.dart';
@@ -22,18 +21,28 @@ class SovereignCompanionApp extends StatelessWidget {
   const SovereignCompanionApp({
     super.key,
     this.store,
+    this.identityStore,
     this.clientFactory,
     this.qrCameraBuilder,
   });
 
   final PairedTvStore? store;
+  final ClientIdentityStore? identityStore;
   final MtlsClientFactory? clientFactory;
   final QrCameraViewBuilder? qrCameraBuilder;
 
   @override
   Widget build(BuildContext context) {
     final resolvedStore = store ?? PairedTvStore();
-    final resolvedFactory = clientFactory ?? PinnedMtlsClient.fromPairedTv;
+    final resolvedIdentity = identityStore ?? ClientIdentityStore();
+    final resolvedFactory = clientFactory ??
+        (tv) async {
+          final id = await resolvedIdentity.loadOrCreate();
+          return PinnedMtlsClient.fromPairedTv(
+            tv,
+            options: id.toClientOptions(),
+          );
+        };
     return MaterialApp(
       title: 'SovereignTV Companion',
       debugShowCheckedModeBanner: false,
@@ -47,6 +56,7 @@ class SovereignCompanionApp extends StatelessWidget {
       home: _CompanionHome(
         controller: CompanionController(
           store: resolvedStore,
+          identityStore: resolvedIdentity,
           clientFactory: resolvedFactory,
         ),
         dashboardController: DashboardLocksController(
