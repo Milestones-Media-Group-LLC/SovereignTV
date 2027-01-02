@@ -30,7 +30,19 @@ public data class FamilyDashboardSnapshot(
     val events: List<CalendarEvent> = emptyList(),
     val chores: List<FamilyChore> = emptyList(),
     val updatedAtEpochMs: Long = 0L,
-)
+) {
+    /** Returns incomplete chores assigned to [assignee] (or all incomplete chores when `"Family"`). */
+    public fun incompleteChoresFor(assignee: String): List<FamilyChore> {
+        val target = assignee.trim()
+        return chores.filter { chore ->
+            !chore.completed && (
+                target.equals("Family", ignoreCase = true) ||
+                    chore.assignee.equals(target, ignoreCase = true) ||
+                    chore.assignee.equals("Family", ignoreCase = true)
+                )
+        }
+    }
+}
 
 /**
  * File-backed JSON store for the local-only Skylight-style Family Dashboard.

@@ -8,6 +8,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.sovereigntv.policy.AdminPinStore
 import org.sovereigntv.policy.AuditLedgerStore
 import org.sovereigntv.policy.CastProtocol
@@ -55,6 +58,8 @@ class SovereignTvApp : Application() {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val approvalLock = Any()
     private var pendingApproval: CompletableDeferred<PairResponse>? = null
+    private val _dashboardOverlayVisible = MutableStateFlow(false)
+    val dashboardOverlayVisible: StateFlow<Boolean> = _dashboardOverlayVisible.asStateFlow()
 
     override fun onCreate() {
         super.onCreate()
@@ -115,6 +120,7 @@ class SovereignTvApp : Application() {
             adminPinStore = adminPinStore,
             dashboardStore = dashboardStore,
             installedAppsProvider = { appCatalog.loadInstalledApps() },
+            onSetDashboardOverlay = ::setDashboardOverlayVisible,
             onApprovalRequired = { _ ->
                 val deferred = CompletableDeferred<PairResponse>()
                 synchronized(approvalLock) {
@@ -129,6 +135,12 @@ class SovereignTvApp : Application() {
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start LAN PairingServer", e)
         }
+    }
+
+    /** Toggles the floating over-any-app Skylight Family Dashboard overlay (Music Mode). */
+    fun setDashboardOverlayVisible(visible: Boolean): Boolean {
+        _dashboardOverlayVisible.value = visible
+        return visible
     }
 
     /** Generates a fresh single-use 2-minute pairing QR offer for this TV's current LAN IP. */

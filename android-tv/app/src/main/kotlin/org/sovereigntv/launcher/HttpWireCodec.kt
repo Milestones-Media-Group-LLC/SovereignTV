@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.sovereigntv.policy.AppGroup
 import org.sovereigntv.policy.CalendarEvent
+import org.sovereigntv.policy.ChoreGateProfileRule
 import org.sovereigntv.policy.FamilyChore
 import org.sovereigntv.policy.PolicyConfig
 import java.io.BufferedInputStream
@@ -103,13 +104,26 @@ internal object HttpWireCodec {
                     .put("id", g.id)
                     .put("name", g.name)
                     .put("packages", JSONArray(g.packages.sorted()))
-                    .put("require_pin", g.requirePin),
+                    .put("require_pin", g.requirePin)
+                    .put("require_chores_complete", g.requireChoresComplete)
+                    .put("chore_assignee", g.choreAssignee ?: JSONObject.NULL),
+            )
+        }
+        val profilesJson = JSONArray()
+        for (p in cfg.choreGateProfiles) {
+            profilesJson.put(
+                JSONObject()
+                    .put("profile_id", p.profileId)
+                    .put("assignee", p.assignee)
+                    .put("require_chores_complete", p.requireChoresComplete),
             )
         }
         return JSONObject().apply {
             if (includeUpdated) put("updated", true)
             put("locked_packages", JSONArray(cfg.lockedPackages.sorted()))
+            put("chore_gated_packages", JSONArray(cfg.choreGatedPackages.sorted()))
             put("app_groups", groupsJson)
+            put("chore_gate_profiles", profilesJson)
         }
     }
 
@@ -140,6 +154,23 @@ internal object HttpWireCodec {
             val obj = arr.optJSONObject(i) ?: return@mapNotNull null
             val id = obj.optString("id", "").ifBlank { return@mapNotNull null }
             val name = obj.optString("name", id)
-            AppGroup(id, name, parseStringSet(obj.optJSONArray("packages")), obj.optBoolean("require_pin", true))
+            val assignee = if (obj.isNull("chore_assignee")) null else obj.optString("chore_assignee", "").takeIf(String::isNotBlank)
+            AppGroup(
+                id = id,
+                name = name,
+                packages = parseStringSet(obj.optJSONArray("packages")),
+                requirePin = obj.optBoolean("require_pin", true),
+                requireChoresComplete = obj.optBoolean("require_chores_complete", false),
+                choreAssignee = assignee,
+            )
+        }
+
+    fun parseChoreGateProfiles(arr: JSONArray?): List<ChoreGateProfileRule> =
+        if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val profileId = obj.optString("profile_id", "").trim()
+            if (profileId.isEmpty()) return@mapNotNull null
+            val assignee = obj.optString("assignee", "").trim().ifEmpty { profileId }
+            ChoreGateProfileRule(profileId, assignee, obj.optBoolean("require_chores_complete", true))
         }
 }

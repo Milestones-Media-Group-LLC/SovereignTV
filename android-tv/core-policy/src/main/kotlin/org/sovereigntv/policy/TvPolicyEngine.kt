@@ -36,10 +36,20 @@ public class TvPolicyEngine(
     public val ledger: List<TvEvent>
         get() = _ledger.toList()
 
-    /** Replaces per-app and app-group PIN locks and clears stale session unlocks. */
-    public fun updateAppLocks(lockedPackages: Set<String>, appGroups: List<AppGroup>) {
+    /** Replaces per-app, app-group, and chore-gate locks and clears stale session unlocks. */
+    public fun updateAppLocks(
+        lockedPackages: Set<String>,
+        appGroups: List<AppGroup>,
+        choreGatedPackages: Set<String> = _config.choreGatedPackages,
+        choreGateProfiles: List<ChoreGateProfileRule> = _config.choreGateProfiles,
+    ) {
         synchronized(lock) {
-            _config = _config.copy(lockedPackages = lockedPackages, appGroups = appGroups)
+            _config = _config.copy(
+                lockedPackages = lockedPackages,
+                appGroups = appGroups,
+                choreGatedPackages = choreGatedPackages,
+                choreGateProfiles = choreGateProfiles,
+            )
             unlockedPackages.clear()
         }
     }
@@ -48,20 +58,25 @@ public class TvPolicyEngine(
     public fun unlockPackageForSession(packageName: String, timestamp: Instant = Instant.now()) {
         val source = synchronized(lock) {
             unlockedPackages.add(packageName)
-            _config.pinLockSourceFor(packageName) ?: "app"
+            _config.pinLockSourceFor(packageName) ?: "chore_override"
         }
         dispatch(TvEvent.AppPinUnlockGranted(timestamp, packageName, source))
     }
 
     /** Evaluates whether [packageName] may be opened in the current [SessionState]. */
-    public fun evaluateAppLaunch(packageName: String): LaunchDecision =
+    public fun evaluateAppLaunch(
+        packageName: String,
+        dashboardSnapshot: FamilyDashboardSnapshot? = null,
+    ): LaunchDecision =
         when (val current = _state.value) {
             SessionState.Locked -> LaunchDecision.Deny(packageName, "session_locked")
             is SessionState.CurfewEnforced -> LaunchDecision.Deny(packageName, "curfew_enforced")
             is SessionState.Maintenance -> LaunchDecision.Deny(packageName, "maintenance_mode")
             is SessionState.HouseholdActive -> checkPinLock(packageName)
+                ?: checkChoresGate(packageName, current.profile, dashboardSnapshot)
                 ?: evaluateHouseholdLaunch(packageName, current)
             is SessionState.GuestActive -> checkPinLock(packageName)
+                ?: checkChoresGate(packageName, null, dashboardSnapshot)
                 ?: evaluateGuestLaunch(packageName)
         }
 
@@ -69,6 +84,23 @@ public class TvPolicyEngine(
         val source = _config.pinLockSourceFor(packageName) ?: return null
         val isUnlocked = synchronized(lock) { packageName in unlockedPackages }
         return if (isUnlocked) null else LaunchDecision.RequireAdminPin(packageName, source)
+    }
+
+    private fun checkChoresGate(
+        packageName: String,
+        activeProfile: HouseholdProfile?,
+        dashboardSnapshot: FamilyDashboardSnapshot?,
+    ): LaunchDecision.RequireChoresComplete? {
+        if (dashboardSnapshot == null) return null
+        val isUnlocked = synchronized(lock) { packageName in unlockedPackages }
+        if (isUnlocked) return null
+        val assignee = _config.choreGateAssigneeFor(packageName, activeProfile) ?: return null
+        val remaining = dashboardSnapshot.incompleteChoresFor(assignee)
+        return if (remaining.isNotEmpty()) {
+            LaunchDecision.RequireChoresComplete(packageName, assignee, remaining)
+        } else {
+            null
+        }
     }
 
     private fun evaluateHouseholdLaunch(
@@ -180,6 +212,14 @@ public class TvPolicyEngine(
                             "admin_pin_required",
                         ),
                     )
+                    is LaunchDecision.RequireChoresComplete -> record(
+                        TvEvent.ChoresGateBlocked(
+                            event.timestamp,
+                            event.packageName,
+                            decision.assignee,
+                            decision.remainingChores.size,
+                        ),
+                    )
                     is LaunchDecision.Deny -> record(
                         TvEvent.AppLaunchDenied(event.timestamp, event.packageName, decision.reason),
                     )
@@ -212,6 +252,7 @@ public class TvPolicyEngine(
             is TvEvent.AppPinUnlockGranted,
             is TvEvent.AppPinUnlockDenied,
             is TvEvent.ChoreToggled,
+            is TvEvent.ChoresGateBlocked,
             -> Unit
         }
     }

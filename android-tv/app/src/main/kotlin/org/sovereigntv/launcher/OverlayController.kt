@@ -13,6 +13,8 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.sovereigntv.policy.CastProtocol
+import org.sovereigntv.policy.FamilyChore
+import org.sovereigntv.policy.FamilyDashboardSnapshot
 import org.sovereigntv.policy.PinLockoutPolicy
 
 /**
@@ -88,6 +90,28 @@ class OverlayController(
         )
         show(root, focusable = true)
     }
+
+    /** Floats the Skylight Family Dashboard over any foreground app (Music Mode). */
+    fun showDashboardOverlay(
+        snapshot: FamilyDashboardSnapshot,
+        onToggleChore: (FamilyChore) -> Unit,
+        onClose: () -> Unit,
+    ) = show(DashboardOverlayView.buildMusicModeOverlay(context, snapshot, onToggleChore, onClose), focusable = true)
+
+    /** Displays the chore-gated access overlay with D-Pad check-off and Admin PIN override. */
+    fun showFinishChoresOverlay(
+        packageName: String,
+        assignee: String,
+        remainingChores: List<FamilyChore>,
+        onToggleChore: (FamilyChore) -> Unit,
+        onAdminOverride: () -> Unit,
+        onBackHome: () -> Unit,
+    ) = show(
+        DashboardOverlayView.buildFinishChoresOverlay(
+            context, packageName, assignee, remainingChores, onToggleChore, onAdminOverride, onBackHome,
+        ),
+        focusable = true,
+    )
 
     /** Compact top-right badge reminding guests which profile is pinned. */
     fun showLockedProfileBanner(profileLabel: String) {
@@ -295,51 +319,27 @@ class OverlayController(
         onPrimary: () -> Unit,
     ): View {
         val container = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#E60B0E14"))
-            setPadding(96, 64, 96, 64)
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#E60B0E14")); setPadding(96, 64, 96, 64)
         }
         val card = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(64, 56, 64, 56)
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(64, 56, 64, 56)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#FF141923"))
-                cornerRadius = 32f
-                setStroke(3, accentColor)
+                setColor(Color.parseColor("#FF141923")); cornerRadius = 32f; setStroke(3, accentColor)
             }
         }
         val titleView = TextView(context).apply {
-            text = title
-            setTextColor(Color.WHITE)
-            textSize = 28f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
+            text = title; setTextColor(Color.WHITE); textSize = 28f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
         }
         val subtitleView = TextView(context).apply {
-            text = subtitle
-            setTextColor(Color.parseColor("#FFB8C0CC"))
-            textSize = 18f
-            gravity = Gravity.CENTER
-            setPadding(0, 24, 0, 36)
+            text = subtitle; setTextColor(Color.parseColor("#FFB8C0CC")); textSize = 18f; gravity = Gravity.CENTER; setPadding(0, 24, 0, 36)
         }
         val button = Button(context).apply {
-            text = primaryLabel
-            setTextColor(Color.WHITE)
-            textSize = 16f
-            isFocusable = true
-            isFocusableInTouchMode = true
-            background = GradientDrawable().apply {
-                setColor(accentColor)
-                cornerRadius = 999f
-            }
-            setPadding(48, 20, 48, 20)
-            setOnClickListener { onPrimary() }
+            text = primaryLabel; setTextColor(Color.WHITE); textSize = 16f; isFocusable = true; isFocusableInTouchMode = true
+            background = GradientDrawable().apply { setColor(accentColor); cornerRadius = 999f }
+            setPadding(48, 20, 48, 20); setOnClickListener { onPrimary() }
         }
-        card.addView(titleView)
-        card.addView(subtitleView)
-        card.addView(button)
+        card.addView(titleView); card.addView(subtitleView); card.addView(button)
         container.addView(card)
         button.post { button.requestFocus() }
         return container
