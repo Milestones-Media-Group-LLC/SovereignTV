@@ -1,0 +1,58 @@
+# SovereignTV Local Home Assistant + Google Assistant Voice Bridge
+#
+# Paste into Home Assistant's configuration.yaml (replace <TV_LAN_IP> with your
+# TV's static LAN IP and configure a paired client cert from the Companion app).
+# Security invariant: Voice commands ONLY trigger tightening or view actions
+# (lock_tv, start_guest_mode, show_dashboard, hide_dashboard). Loosening actions
+# (unlock_app, disable_curfew, bypass_chores, switch_to_adult) are always denied.
+
+rest_command:
+  sovereigntv_voice:
+    url: "https://<TV_LAN_IP>:8766/v1/voice/command"
+    method: POST
+    verify_ssl: false # Local LAN mTLS; pin TV cert via HA client cert bundle
+    headers:
+      Content-Type: "application/json"
+    payload: '{"command": "{{ command }}", "arg": "{{ arg | default(\"\") }}"}'
+
+script:
+  sovereigntv_start_guest_mode:
+    alias: "Start Guest Mode"
+    description: "Hey Google, start Guest Mode"
+    sequence:
+      - service: rest_command.sovereigntv_voice
+        data:
+          command: "start_guest_mode"
+
+  sovereigntv_show_family_dashboard:
+    alias: "Show Family Dashboard"
+    description: "Hey Google, show Family Dashboard"
+    sequence:
+      - service: rest_command.sovereigntv_voice
+        data:
+          command: "show_dashboard"
+
+  sovereigntv_hide_family_dashboard:
+    alias: "Hide Family Dashboard"
+    description: "Hey Google, hide Family Dashboard"
+    sequence:
+      - service: rest_command.sovereigntv_voice
+        data:
+          command: "hide_dashboard"
+
+  sovereigntv_lock_tv:
+    alias: "Lock the TV"
+    description: "Hey Google, lock the TV"
+    sequence:
+      - service: rest_command.sovereigntv_voice
+        data:
+          command: "lock_tv"
+
+  sovereigntv_front_door_pip:
+    alias: "Show Front Door Camera on TV"
+    description: "Triggered by doorbell automation (suppressed in Guest Mode)"
+    sequence:
+      - service: rest_command.sovereigntv_voice
+        data:
+          command: "show_camera"
+          arg: "camera.front_door"

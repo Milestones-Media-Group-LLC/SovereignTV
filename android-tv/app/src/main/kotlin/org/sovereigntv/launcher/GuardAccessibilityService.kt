@@ -10,10 +10,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.sovereigntv.policy.FamilyChore
 import org.sovereigntv.policy.LaunchDecision
 import org.sovereigntv.policy.ProfileSwitchDecision
 import org.sovereigntv.policy.ProfileSwitchGuard
+import org.sovereigntv.policy.SessionState
 import org.sovereigntv.policy.TvEvent
 import java.time.Instant
 
@@ -44,14 +46,29 @@ class GuardAccessibilityService : AccessibilityService() {
             }.collect { (visible, snap) ->
                 if (visible) {
                     musicOverlayShown = true
+                    val isGuest = engine.state.value is SessionState.GuestActive
+                    val thermo = if (isGuest) null else withContext(Dispatchers.IO) { app.homeAssistantClient.fetchThermostatState() }
                     overlayController.showDashboardOverlay(
                         snapshot = snap,
                         onToggleChore = ::toggleChoreAndEmit,
                         onClose = { app.setDashboardOverlayVisible(false) },
+                        thermostatState = thermo,
+                        onAdjustThermostat = if (isGuest) null else { target ->
+                            serviceScope.launch(Dispatchers.IO) { app.homeAssistantClient.setThermostatTarget(target) }
+                        },
                     )
                 } else if (musicOverlayShown) {
                     musicOverlayShown = false
                     overlayController.dismiss()
+                }
+            }
+        }
+        serviceScope.launch {
+            app.cameraPipRequests.collect { entityId ->
+                if (engine.state.value is SessionState.GuestActive) return@collect
+                val jpeg = withContext(Dispatchers.IO) { app.homeAssistantClient.fetchCameraSnapshot(entityId) }
+                if (engine.state.value !is SessionState.GuestActive) {
+                    overlayController.showCameraPipOverlay(entityId, jpeg)
                 }
             }
         }
