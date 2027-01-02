@@ -23,11 +23,13 @@ jobs:
         run: |
           gradle --no-daemon -Dkotlin.compiler.execution.strategy=in-process :core-policy:test :app:assembleRelease
           mkdir -p ../dist
-          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
-            cp app/build/outputs/apk/release/app-release.apk ../dist/sovereigntv-tv.apk
-          else
-            cp app/build/outputs/apk/release/app-release-unsigned.apk ../dist/sovereigntv-tv.apk
+          if [ ! -f app/build/outputs/apk/release/app-release.apk ]; then
+            echo "ERROR: Signed app-release.apk not produced (unsigned APKs are forbidden)." >&2
+            exit 1
           fi
+          cp app/build/outputs/apk/release/app-release.apk ../dist/sovereigntv-tv.apk
+          APKSIGNER="$(command -v apksigner || ls -1 "${ANDROID_HOME:-/opt/android-sdk}"/build-tools/*/apksigner | sort -V | tail -n 1)"
+          "$APKSIGNER" verify --verbose ../dist/sovereigntv-tv.apk
 
       - name: Upload TV APK artifact
         uses: actions/upload-artifact@v4
@@ -53,6 +55,8 @@ jobs:
           flutter build apk --release
           mkdir -p ../dist
           cp build/app/outputs/flutter-apk/app-release.apk ../dist/sovereigntv-companion.apk
+          APKSIGNER="$(command -v apksigner || ls -1 "${ANDROID_HOME:-/opt/android-sdk}"/build-tools/*/apksigner | sort -V | tail -n 1)"
+          "$APKSIGNER" verify --verbose ../dist/sovereigntv-companion.apk
 
       - name: Upload Companion APK artifact
         uses: actions/upload-artifact@v4
