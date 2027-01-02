@@ -39,6 +39,8 @@ dependencies:
   projected: ^0.1.0
   projected_m3: ^0.1.0
   mobile_scanner: ^7.5.1
+  basic_utils: ^5.8.2
+  path_provider: ^2.1.7
 
 dev_dependencies:
   flutter_test:

@@ -1,14 +1,17 @@
-import 'dart:convert';
+import 'dart:async';
 
-import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
+import 'client_identity.dart';
 import 'guest_rules_tab.dart';
 import 'mtls_client.dart';
 import 'paired_tv_store.dart';
 import 'pairing_qr.dart';
 
-typedef MtlsClientFactory = PinnedMtlsClient Function(PairedTv tv);
+export 'client_identity.dart' show ClientIdentity, ClientIdentityStore;
+export 'mtls_client.dart' show PinnedMtlsClient;
+
+typedef MtlsClientFactory = FutureOr<PinnedMtlsClient> Function(PairedTv tv);
 
 List<GuestAppEntry> defaultGuestApps() => [
       GuestAppEntry(
@@ -37,14 +40,25 @@ List<GuestAppEntry> defaultGuestApps() => [
 class CompanionController extends ChangeNotifier {
   CompanionController({
     PairedTvStore? store,
+    ClientIdentityStore? identityStore,
     MtlsClientFactory? clientFactory,
   })  : store = store ?? PairedTvStore(),
-        clientFactory = clientFactory ?? PinnedMtlsClient.fromPairedTv;
+        identityStore = identityStore ?? ClientIdentityStore(),
+        clientFactory = clientFactory ??
+            ((tv) async {
+              final id = await (identityStore ?? ClientIdentityStore())
+                  .loadOrCreate();
+              return PinnedMtlsClient.fromPairedTv(
+                tv,
+                options: id.toClientOptions(),
+              );
+            });
 
   static const _companionDeviceId = 'sovereigntv-companion-flutter';
   static const _companionDisplayName = 'SovereignTV Companion';
 
   final PairedTvStore store;
+  final ClientIdentityStore identityStore;
   final MtlsClientFactory clientFactory;
 
   bool isPairing = false;
@@ -64,9 +78,6 @@ class CompanionController extends ChangeNotifier {
 
   PairedTv? get activeTv => store.activeTv;
 
-  String _localCompanionFingerprint() =>
-      sha256.convert(utf8.encode(_companionDeviceId)).toString();
-
   Future<bool> pairWithQrUri(String rawUri) async {
     QrPairingPayload parsed;
     try {
@@ -85,14 +96,15 @@ class CompanionController extends ChangeNotifier {
     notifyListeners();
 
     final candidateTv = PairedTv.fromPairingPayload(parsed);
-    final client = clientFactory(candidateTv);
+    final identity = await identityStore.loadOrCreate();
+    final client = await clientFactory(candidateTv);
     var paired = false;
     try {
       final result = await client.pair(
         qrPayload: parsed,
         phoneDeviceId: _companionDeviceId,
         phoneDisplayName: _companionDisplayName,
-        phoneCertFingerprintSha256: _localCompanionFingerprint(),
+        phoneCertFingerprintSha256: identity.fingerprintSha256,
       );
       if (result.approved) {
         paired = true;
@@ -132,7 +144,7 @@ class CompanionController extends ChangeNotifier {
     pinStatus = 'Updating Admin PIN over pinned mTLS…';
     notifyListeners();
 
-    final client = clientFactory(tv);
+    final client = await clientFactory(tv);
     try {
       final res = await client.setAdminPin(
         newPin: newPin,
@@ -166,7 +178,7 @@ class CompanionController extends ChangeNotifier {
     pairStatus = 'Fetching TV state over pinned mTLS…';
     notifyListeners();
 
-    final client = clientFactory(tv);
+    final client = await clientFactory(tv);
     try {
       final snapshot = await client.fetchState();
       pairStatus =
@@ -187,7 +199,7 @@ class CompanionController extends ChangeNotifier {
     policySyncStatus = 'Loading installed apps from ${tv.deviceName}…';
     notifyListeners();
 
-    final client = clientFactory(tv);
+    final client = await clientFactory(tv);
     try {
       final response = await client.fetchInstalledApps();
       if (response.apps.isNotEmpty) {
@@ -221,7 +233,7 @@ class CompanionController extends ChangeNotifier {
     notifyListeners();
 
     final targets = singleApp != null ? [singleApp] : guestApps;
-    final client = clientFactory(tv);
+    final client = await clientFactory(tv);
     try {
       var allUpdated = true;
       var lastReason = '';
@@ -252,7 +264,7 @@ class CompanionController extends ChangeNotifier {
     auditStatus = 'Loading audit ledger over pinned mTLS…';
     notifyListeners();
 
-    final client = clientFactory(tv);
+    final client = await clientFactory(tv);
     try {
       final ledger = await client.fetchAuditLedger();
       auditEvents = ledger.events;
@@ -274,7 +286,7 @@ class CompanionController extends ChangeNotifier {
     auditStatus = 'Erasing TV audit ledger…';
     notifyListeners();
 
-    final client = clientFactory(tv);
+    final client = await clientFactory(tv);
     try {
       final res = await client.eraseAuditLedger();
       if (res.erased) {
