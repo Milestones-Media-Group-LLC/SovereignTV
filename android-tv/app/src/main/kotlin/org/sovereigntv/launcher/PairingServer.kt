@@ -61,6 +61,7 @@ class PairingServer(
     private val approvalTimeoutMs: Long = DEFAULT_APPROVAL_TIMEOUT_MS,
     private val onApprovalRequired: suspend (PairRequest) -> PairResponse,
     private val onPolicyUpdate: (packageName: String, mode: String, payload: JSONObject) -> Boolean = { _, _, _ -> true },
+    private val onLocksUpdated: () -> Unit = {},
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -337,6 +338,7 @@ class PairingServer(
         val groups = HttpWireCodec.parseAppGroups(json.optJSONArray("app_groups"))
         val choreProfiles = HttpWireCodec.parseChoreGateProfiles(json.optJSONArray("chore_gate_profiles"))
         engine.updateAppLocks(lockedPkgs, groups, chorePkgs, choreProfiles)
+        onLocksUpdated()
         return HttpResponse(200, HttpWireCodec.serializeLocks(engine.config, includeUpdated = true))
     }
 
