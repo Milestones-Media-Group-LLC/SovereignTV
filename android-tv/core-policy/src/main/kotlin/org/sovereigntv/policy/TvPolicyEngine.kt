@@ -253,6 +253,7 @@ public class TvPolicyEngine(
             is TvEvent.AppPinUnlockDenied,
             is TvEvent.ChoreToggled,
             is TvEvent.ChoresGateBlocked,
+            is TvEvent.GuestSmartHomeBlocked,
             -> Unit
         }
     }

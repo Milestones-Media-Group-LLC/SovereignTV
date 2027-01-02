@@ -119,4 +119,10 @@ public sealed interface TvEvent {
         val assignee: String,
         val remainingCount: Int,
     ) : TvEvent
+
+    public data class GuestSmartHomeBlocked(
+        override val timestamp: Instant,
+        val action: String,
+        val entityId: String,
+    ) : TvEvent
 }

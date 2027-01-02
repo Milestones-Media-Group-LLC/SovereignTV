@@ -8,9 +8,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.sovereigntv.policy.AdminPinStore
 import org.sovereigntv.policy.AuditLedgerStore
 import org.sovereigntv.policy.CastProtocol
@@ -22,7 +26,10 @@ import org.sovereigntv.policy.PairingSessionManager
 import org.sovereigntv.policy.PolicyConfig
 import org.sovereigntv.policy.ProfileTier
 import org.sovereigntv.policy.QrPairingOffer
+import org.sovereigntv.policy.SmartHomeConfigStore
 import org.sovereigntv.policy.TvPolicyEngine
+import org.sovereigntv.policy.VoiceCommandResult
+import org.sovereigntv.policy.VoiceCommandRouter
 import java.io.File
 import java.util.UUID
 
@@ -43,6 +50,15 @@ class SovereignTvApp : Application() {
     lateinit var dashboardStore: FamilyDashboardStore
         private set
 
+    lateinit var smartHomeStore: SmartHomeConfigStore
+        private set
+
+    lateinit var homeAssistantClient: HomeAssistantClient
+        private set
+
+    lateinit var voiceRouter: VoiceCommandRouter
+        private set
+
     lateinit var appCatalog: AppCatalog
         private set
 
@@ -60,6 +76,8 @@ class SovereignTvApp : Application() {
     private var pendingApproval: CompletableDeferred<PairResponse>? = null
     private val _dashboardOverlayVisible = MutableStateFlow(false)
     val dashboardOverlayVisible: StateFlow<Boolean> = _dashboardOverlayVisible.asStateFlow()
+    private val _cameraPipRequests = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val cameraPipRequests: SharedFlow<String> = _cameraPipRequests.asSharedFlow()
 
     override fun onCreate() {
         super.onCreate()
@@ -101,6 +119,9 @@ class SovereignTvApp : Application() {
         auditStore.attachTo(engine, appScope)
         adminPinStore = AdminPinStore(File(filesDir, "admin_pin.pbkdf2"))
         dashboardStore = FamilyDashboardStore(File(filesDir, "family_dashboard.json"))
+        smartHomeStore = SmartHomeConfigStore(File(filesDir, "smarthome.json"), File(filesDir, "smarthome.token"))
+        homeAssistantClient = HomeAssistantClient(smartHomeStore) { engine.state.value }
+        voiceRouter = VoiceCommandRouter(engine)
         appCatalog = AppCatalog(this)
 
         tlsIdentity = TlsIdentity()
@@ -119,8 +140,10 @@ class SovereignTvApp : Application() {
             auditStore = auditStore,
             adminPinStore = adminPinStore,
             dashboardStore = dashboardStore,
+            smartHomeStore = smartHomeStore,
             installedAppsProvider = { appCatalog.loadInstalledApps() },
             onSetDashboardOverlay = ::setDashboardOverlayVisible,
+            onVoiceCommand = ::handleVoiceCommand,
             onApprovalRequired = { _ ->
                 val deferred = CompletableDeferred<PairResponse>()
                 synchronized(approvalLock) {
@@ -142,6 +165,16 @@ class SovereignTvApp : Application() {
         _dashboardOverlayVisible.value = visible
         return visible
     }
+
+    /** Routes a LAN voice command through [VoiceCommandRouter]. */
+    fun handleVoiceCommand(command: String, arg: String?): VoiceCommandResult =
+        voiceRouter.route(
+            command = command,
+            arg = arg,
+            onOverlayVisible = { setDashboardOverlayVisible(it) },
+            onShowCamera = { entity -> _cameraPipRequests.tryEmit(entity) },
+            onSetThermostat = { temp -> appScope.launch { homeAssistantClient.setThermostatTarget(temp) } },
+        )
 
     /** Generates a fresh single-use 2-minute pairing QR offer for this TV's current LAN IP. */
     fun startPairingOffer(): QrPairingOffer {

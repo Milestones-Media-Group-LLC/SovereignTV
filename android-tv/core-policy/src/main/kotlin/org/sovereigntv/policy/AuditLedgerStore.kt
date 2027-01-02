@@ -132,6 +132,7 @@ public class AuditLedgerStore(
             is TvEvent.AppPinUnlockDenied -> "app_pin_unlock_denied"
             is TvEvent.ChoreToggled -> "chore_toggled"
             is TvEvent.ChoresGateBlocked -> "chores_gate_blocked"
+            is TvEvent.GuestSmartHomeBlocked -> "guest_smart_home_blocked"
         }
 
         /** Serializes [event] into a single-line JSON object matching the `/v1/audit` schema. */
@@ -202,6 +203,10 @@ public class AuditLedgerStore(
                 "package_name" to jsonString(event.packageName),
                 "assignee" to jsonString(event.assignee),
                 "remaining_count" to event.remainingCount.toString(),
+            )
+            is TvEvent.GuestSmartHomeBlocked -> jsonObject(
+                "action" to jsonString(event.action),
+                "entity_id" to jsonString(event.entityId),
             )
         }
 

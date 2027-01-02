@@ -7,6 +7,9 @@ import org.sovereigntv.policy.CalendarEvent
 import org.sovereigntv.policy.ChoreGateProfileRule
 import org.sovereigntv.policy.FamilyChore
 import org.sovereigntv.policy.PolicyConfig
+import org.sovereigntv.policy.SmartHomeConfigStore
+import org.sovereigntv.policy.SmartHomeSaveResult
+import org.sovereigntv.policy.VoiceCommandResult
 import java.io.BufferedInputStream
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
@@ -173,4 +176,22 @@ internal object HttpWireCodec {
             val assignee = obj.optString("assignee", "").trim().ifEmpty { profileId }
             ChoreGateProfileRule(profileId, assignee, obj.optBoolean("require_chores_complete", true))
         }
+
+    fun handleSaveSmartHomeConfig(json: JSONObject, store: SmartHomeConfigStore): HttpResponse {
+        val enabled = json.optBoolean("enabled", false)
+        val baseUrl = json.optString("base_url", "")
+        val token = if (json.isNull("access_token")) null else json.optString("access_token", "").takeIf(String::isNotBlank)
+        val thermostat = json.optString("thermostat_entity", "")
+        val cameras = parseStringSet(json.optJSONArray("camera_entities")).toList()
+        return when (val res = store.save(enabled, baseUrl, token, thermostat, cameras)) {
+            is SmartHomeSaveResult.Saved -> HttpResponse(200, JSONObject(store.exportSafeJson(includeUpdated = true)))
+            is SmartHomeSaveResult.Rejected -> HttpResponse(400, JSONObject().put("error", res.reason))
+        }
+    }
+
+    fun serializeVoiceResult(result: VoiceCommandResult): JSONObject = JSONObject().apply {
+        put("accepted", result.accepted)
+        put("action", result.action)
+        result.reason?.let { put("reason", it) }
+    }
 }

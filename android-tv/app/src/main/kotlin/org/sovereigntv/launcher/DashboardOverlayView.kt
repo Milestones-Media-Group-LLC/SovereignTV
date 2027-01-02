@@ -13,6 +13,7 @@ import android.widget.TextView
 import org.sovereigntv.policy.CalendarEvent
 import org.sovereigntv.policy.FamilyChore
 import org.sovereigntv.policy.FamilyDashboardSnapshot
+import org.sovereigntv.policy.ThermostatState
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -30,6 +31,8 @@ object DashboardOverlayView {
         snapshot: FamilyDashboardSnapshot,
         onToggleChore: (FamilyChore) -> Unit,
         onClose: () -> Unit,
+        thermostatState: ThermostatState? = null,
+        onAdjustThermostat: ((Double) -> Unit)? = null,
     ): View {
         val now = LocalDateTime.now()
         val timeText = now.format(DateTimeFormatter.ofPattern("h:mm a"))
@@ -55,6 +58,9 @@ object DashboardOverlayView {
 
         val closeBtn = pillButton(context, "Close Overlay", Color.parseColor("#3B82F6"), onClose)
         header.addView(clockCol)
+        if (thermostatState != null && onAdjustThermostat != null) {
+            header.addView(SmartHomeOverlayView.buildThermostatTile(context, thermostatState, onAdjustThermostat))
+        }
         header.addView(closeBtn)
         root.addView(header)
 
