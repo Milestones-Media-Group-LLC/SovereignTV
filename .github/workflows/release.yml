@@ -16,7 +16,7 @@ jobs:
     container:
       image: ghcr.io/milestones-media-group-llc/sovereigntv-android-tv-builder:latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Assemble Android TV release APK
         working-directory: android-tv
@@ -44,7 +44,7 @@ jobs:
     container:
       image: ghcr.io/milestones-media-group-llc/sovereigntv-companion-builder:latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build Companion release APK
         working-directory: companion
@@ -70,7 +70,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [build-tv-apk, build-companion-apk]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download TV APK
         uses: actions/download-artifact@v8
