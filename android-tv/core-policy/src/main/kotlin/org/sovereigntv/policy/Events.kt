@@ -112,4 +112,11 @@ public sealed interface TvEvent {
         val choreId: String,
         val completed: Boolean,
     ) : TvEvent
+
+    public data class ChoresGateBlocked(
+        override val timestamp: Instant,
+        val packageName: String,
+        val assignee: String,
+        val remainingCount: Int,
+    ) : TvEvent
 }

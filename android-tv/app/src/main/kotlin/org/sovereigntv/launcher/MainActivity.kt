@@ -132,7 +132,7 @@ class MainActivity : ComponentActivity() {
     private fun handleAppTap(item: LauncherAppItem): String? {
         val now = Instant.now()
         engine.dispatch(TvEvent.AppLaunchRequested(now, item.packageName))
-        return when (val decision = engine.evaluateAppLaunch(item.packageName)) {
+        return when (val decision = engine.evaluateAppLaunch(item.packageName, app.dashboardStore.snapshot.value)) {
             is LaunchDecision.AllowDirect,
             is LaunchDecision.AllowLockedProfile,
             -> {
@@ -153,6 +153,8 @@ class MainActivity : ComponentActivity() {
                 "${item.displayName} is Cast Only in Guest Mode — cast from your phone."
             is LaunchDecision.RequireAdminPin ->
                 "${item.displayName} requires Admin PIN (${decision.lockSource})."
+            is LaunchDecision.RequireChoresComplete ->
+                "Finish chores for ${decision.assignee} first (${decision.remainingChores.size} remaining)."
             is LaunchDecision.Deny ->
                 "${item.displayName} blocked (${decision.reason})."
         }

@@ -52,6 +52,7 @@ class PairingServer(
     private val adminPinStore: AdminPinStore,
     private val dashboardStore: FamilyDashboardStore,
     private val installedAppsProvider: () -> List<InstalledTvApp>,
+    private val onSetDashboardOverlay: (Boolean) -> Boolean = { it },
     private val port: Int = QrPairingOffer.DEFAULT_TLS_PORT,
     private val approvalTimeoutMs: Long = DEFAULT_APPROVAL_TIMEOUT_MS,
     private val onApprovalRequired: suspend (PairRequest) -> PairResponse,
@@ -154,6 +155,7 @@ class PairingServer(
             request.method == "GET" && path == "/v1/dashboard" -> handleGetDashboard(peerFp)
             request.method == "POST" && path == "/v1/dashboard" -> handlePostDashboard(request.body, peerFp)
             request.method == "POST" && path == "/v1/dashboard/chore/toggle" -> handleToggleChore(request.body, peerFp)
+            request.method == "POST" && path == "/v1/dashboard/overlay" -> handleDashboardOverlay(request.body, peerFp)
             request.method == "GET" && path == "/v1/locks" -> handleGetLocks(peerFp)
             request.method == "POST" && path == "/v1/locks" -> handlePostLocks(request.body, peerFp)
             else -> HttpResponse(404, JSONObject().put("error", "not_found"))
@@ -318,6 +320,14 @@ class PairingServer(
         )
     }
 
+    private fun handleDashboardOverlay(rawBody: String, peerFp: String?): HttpResponse {
+        if (!isApprovedPeer(peerFp)) return untrustedClientResponse()
+        val json = parseJsonOrNull(rawBody) ?: return HttpResponse(400, JSONObject().put("error", "invalid_json"))
+        if (!json.has("visible")) return HttpResponse(400, JSONObject().put("error", "missing_visible"))
+        val actual = onSetDashboardOverlay(json.optBoolean("visible", false))
+        return HttpResponse(200, JSONObject().put("visible", actual))
+    }
+
     private fun handleGetLocks(peerFp: String?): HttpResponse {
         if (!isApprovedPeer(peerFp)) return untrustedClientResponse()
         return HttpResponse(200, HttpWireCodec.serializeLocks(engine.config, includeUpdated = false))
@@ -327,8 +337,10 @@ class PairingServer(
         if (!isApprovedPeer(peerFp)) return untrustedClientResponse()
         val json = parseJsonOrNull(rawBody) ?: return HttpResponse(400, JSONObject().put("error", "invalid_json"))
         val lockedPkgs = HttpWireCodec.parseStringSet(json.optJSONArray("locked_packages"))
+        val chorePkgs = HttpWireCodec.parseStringSet(json.optJSONArray("chore_gated_packages"))
         val groups = HttpWireCodec.parseAppGroups(json.optJSONArray("app_groups"))
-        engine.updateAppLocks(lockedPkgs, groups)
+        val choreProfiles = HttpWireCodec.parseChoreGateProfiles(json.optJSONArray("chore_gate_profiles"))
+        engine.updateAppLocks(lockedPkgs, groups, chorePkgs, choreProfiles)
         return HttpResponse(200, HttpWireCodec.serializeLocks(engine.config, includeUpdated = true))
     }
 
