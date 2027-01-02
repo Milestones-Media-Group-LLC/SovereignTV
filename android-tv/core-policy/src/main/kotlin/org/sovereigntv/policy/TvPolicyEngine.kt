@@ -36,6 +36,13 @@ public class TvPolicyEngine(
     public val ledger: List<TvEvent>
         get() = _ledger.toList()
 
+    /** Updates a single app's Guest Mode policy in-place. */
+    public fun updateGuestAppPolicy(packageName: String, policy: GuestAppPolicy) {
+        synchronized(lock) {
+            _config = _config.copy(guestAppPolicies = _config.guestAppPolicies + (packageName to policy))
+        }
+    }
+
     /** Replaces per-app, app-group, and chore-gate locks and clears stale session unlocks. */
     public fun updateAppLocks(
         lockedPackages: Set<String>,

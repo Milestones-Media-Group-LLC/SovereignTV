@@ -24,6 +24,7 @@ import org.sovereigntv.policy.HouseholdProfile
 import org.sovereigntv.policy.PairResponse
 import org.sovereigntv.policy.PairingSessionManager
 import org.sovereigntv.policy.PolicyConfig
+import org.sovereigntv.policy.PolicyConfigStore
 import org.sovereigntv.policy.ProfileTier
 import org.sovereigntv.policy.QrPairingOffer
 import org.sovereigntv.policy.SmartHomeConfigStore
@@ -39,6 +40,9 @@ import java.util.UUID
  */
 class SovereignTvApp : Application() {
     lateinit var engine: TvPolicyEngine
+        private set
+
+    lateinit var policyConfigStore: PolicyConfigStore
         private set
 
     lateinit var auditStore: AuditLedgerStore
@@ -81,39 +85,39 @@ class SovereignTvApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        engine = TvPolicyEngine(
-            config = PolicyConfig(
-                guestAppPolicies = mapOf(
-                    "com.netflix.ninja" to GuestAppPolicy.LockedProfile(
-                        profileId = "guest-profile",
-                        profileLabel = "Guest",
-                    ),
-                    "com.disney.disneyplus" to GuestAppPolicy.LockedProfile(
-                        profileId = "guest-profile",
-                        profileLabel = "Guest",
-                    ),
-                    "com.google.android.youtube.tv" to GuestAppPolicy.CastOnly(
-                        protocols = setOf(CastProtocol.GOOGLE_CAST, CastProtocol.DIAL),
-                        requirePairingPin = true,
-                    ),
-                    "com.android.settings" to GuestAppPolicy.Blocked,
+        val defaultConfig = PolicyConfig(
+            guestAppPolicies = mapOf(
+                "com.netflix.ninja" to GuestAppPolicy.LockedProfile(
+                    profileId = "guest-profile",
+                    profileLabel = "Guest",
                 ),
-                householdProfiles = mapOf(
-                    "parent" to HouseholdProfile(
-                        id = "parent",
-                        displayName = "Parent",
-                        tier = ProfileTier.ADULT,
-                    ),
-                    "kid" to HouseholdProfile(
-                        id = "kid",
-                        displayName = "Kids",
-                        tier = ProfileTier.CHILD,
-                        dailyMinutesLimit = 60,
-                        allowedPackages = setOf("com.pbs.kids"),
-                    ),
+                "com.disney.disneyplus" to GuestAppPolicy.LockedProfile(
+                    profileId = "guest-profile",
+                    profileLabel = "Guest",
+                ),
+                "com.google.android.youtube.tv" to GuestAppPolicy.CastOnly(
+                    protocols = setOf(CastProtocol.GOOGLE_CAST, CastProtocol.DIAL),
+                    requirePairingPin = true,
+                ),
+                "com.android.settings" to GuestAppPolicy.Blocked,
+            ),
+            householdProfiles = mapOf(
+                "parent" to HouseholdProfile(
+                    id = "parent",
+                    displayName = "Parent",
+                    tier = ProfileTier.ADULT,
+                ),
+                "kid" to HouseholdProfile(
+                    id = "kid",
+                    displayName = "Kids",
+                    tier = ProfileTier.CHILD,
+                    dailyMinutesLimit = 60,
+                    allowedPackages = setOf("com.pbs.kids"),
                 ),
             ),
         )
+        policyConfigStore = PolicyConfigStore(File(filesDir, "policy_config.json"))
+        engine = TvPolicyEngine(config = policyConfigStore.loadOrDefault(defaultConfig))
 
         auditStore = AuditLedgerStore(File(filesDir, "audit_ledger.jsonl"))
         auditStore.attachTo(engine, appScope)
@@ -144,6 +148,18 @@ class SovereignTvApp : Application() {
             installedAppsProvider = { appCatalog.loadInstalledApps() },
             onSetDashboardOverlay = ::setDashboardOverlayVisible,
             onVoiceCommand = ::handleVoiceCommand,
+            onPolicyUpdate = { pkg, mode, _ ->
+                val policy = when (mode) {
+                    "locked_profile" -> GuestAppPolicy.LockedProfile("guest-profile", "Guest")
+                    "cast_only" -> GuestAppPolicy.CastOnly(setOf(CastProtocol.GOOGLE_CAST, CastProtocol.DIAL))
+                    "stateless_local" -> GuestAppPolicy.StatelessLocal
+                    else -> GuestAppPolicy.Blocked
+                }
+                engine.updateGuestAppPolicy(pkg, policy)
+                policyConfigStore.save(engine.config)
+                true
+            },
+            onLocksUpdated = { policyConfigStore.save(engine.config) },
             onApprovalRequired = { _ ->
                 val deferred = CompletableDeferred<PairResponse>()
                 synchronized(approvalLock) {
