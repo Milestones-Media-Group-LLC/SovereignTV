@@ -29,7 +29,7 @@ class SmartHomeController extends ChangeNotifier {
     statusMessage = 'Loading Smart Home config from ${tv.deviceName}…';
     notifyListeners();
 
-    final client = clientFactory(tv);
+    final client = await clientFactory(tv);
     try {
       config = await client.fetchSmartHomeConfig();
       statusMessage = config.enabled
@@ -61,7 +61,7 @@ class SmartHomeController extends ChangeNotifier {
     statusMessage = 'Saving Smart Home config to ${tv.deviceName}…';
     notifyListeners();
 
-    final client = clientFactory(tv);
+    final client = await clientFactory(tv);
     try {
       config = await client.saveSmartHomeConfig(next, accessToken: accessToken);
       statusMessage = 'Smart Home config saved on ${tv.deviceName}.';
@@ -85,7 +85,7 @@ class SmartHomeController extends ChangeNotifier {
     statusMessage = 'Sending voice command "$command"…';
     notifyListeners();
 
-    final client = clientFactory(tv);
+    final client = await clientFactory(tv);
     try {
       final res = await client.sendVoiceCommand(command, arg: arg);
       if (res.accepted) {

@@ -41,7 +41,7 @@ class DashboardLocksController extends ChangeNotifier {
     dashboardStatus = 'Loading dashboard from ${tv.deviceName}…';
     notifyListeners();
 
-    final client = clientFactory(tv);
+    final client = await clientFactory(tv);
     try {
       final snap = await client.fetchDashboard();
       events = snap.events;
@@ -68,7 +68,7 @@ class DashboardLocksController extends ChangeNotifier {
     dashboardStatus = 'Syncing dashboard to ${tv.deviceName}…';
     notifyListeners();
 
-    final client = clientFactory(tv);
+    final client = await clientFactory(tv);
     try {
       final snap = await client.saveDashboard(
         events: events,
@@ -138,7 +138,7 @@ class DashboardLocksController extends ChangeNotifier {
 
     final tv = _activeTv;
     if (tv == null) return;
-    final client = clientFactory(tv);
+    final client = await clientFactory(tv);
     try {
       await client.toggleChore(chore.id, completed: completed);
       dashboardStatus = 'Updated chore "${chore.title}" on ${tv.deviceName}.';
@@ -159,7 +159,7 @@ class DashboardLocksController extends ChangeNotifier {
         : 'Hiding floating dashboard on ${tv.deviceName}…';
     notifyListeners();
 
-    final client = clientFactory(tv);
+    final client = await clientFactory(tv);
     try {
       final res = await client.setDashboardOverlay(visible: visible);
       isOverlayVisible = res.visible;
@@ -182,7 +182,7 @@ class DashboardLocksController extends ChangeNotifier {
     locksStatus = 'Loading PIN locks from ${tv.deviceName}…';
     notifyListeners();
 
-    final client = clientFactory(tv);
+    final client = await clientFactory(tv);
     try {
       locksConfig = await client.fetchAppLocks();
       locksStatus =
@@ -211,7 +211,7 @@ class DashboardLocksController extends ChangeNotifier {
     locksStatus = 'Syncing PIN locks to ${tv.deviceName}…';
     notifyListeners();
 
-    final client = clientFactory(tv);
+    final client = await clientFactory(tv);
     try {
       locksConfig = await client.saveAppLocks(next);
       locksStatus = 'Synced PIN locks to ${tv.deviceName}.';
